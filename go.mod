@@ -1,6 +1,6 @@
 module dddd-next
 
-go 1.27.4
+go 1.26.4
 
 require (
 	github.com/Masterminds/semver/v3 v3.5.0
@@ -10,17 +10,17 @@ require (
 	github.com/microsoft/go-mssqldb v1.12.0
 	github.com/miekg/dns v1.1.73
 	github.com/minio/selfupdate v0.6.1-0.20230907112617-f11e74f84ca7
-	github.com/praetorian-inc/fingerprintx v1.1.19
+	github.com/praetorian-inc/fingerprintx v1.1.15
 	github.com/projectdiscovery/dnsx v1.3.1
 	github.com/projectdiscovery/go-smb2 v0.0.0-20240129202741-052cc450c6cb
 	github.com/projectdiscovery/goflags v0.2.3
 	github.com/projectdiscovery/httpx v1.12.0
-	github.com/projectdiscovery/naabu/v2 v2.7.0
+	github.com/projectdiscovery/naabu/v2 v2.6.1
 	github.com/projectdiscovery/nuclei/v3 v3.11.1
-	github.com/projectdiscovery/retryablehttp-go v1.3.35
+	github.com/projectdiscovery/retryablehttp-go v1.3.31
 	github.com/projectdiscovery/subfinder/v2 v2.17.0
 	github.com/projectdiscovery/uncover v1.2.1
-	github.com/projectdiscovery/utils v0.11.16
+	github.com/projectdiscovery/utils v0.11.9
 	github.com/redis/go-redis/v9 v9.24.0
 	github.com/sijms/go-ora/v2 v2.9.0
 	github.com/tomatome/grdp v0.1.0
@@ -33,7 +33,7 @@ require (
 
 require (
 	aead.dev/minisign v0.3.0 // indirect
-	carvel.dev/ytt v0.56.0 // indirect
+	carvel.dev/ytt v0.55.4 // indirect
 	code.gitea.io/sdk/gitea v0.25.1 // indirect
 	dario.cat/mergo v1.0.2 // indirect
 	filippo.io/edwards25519 v1.2.0 // indirect
@@ -51,13 +51,14 @@ require (
 	github.com/FalconOpsLLC/goexec v0.3.0 // indirect
 	github.com/Microsoft/go-winio v0.6.4 // indirect
 	github.com/Mzack9999/gcache v0.0.0-20230410081825-519e28eab057 // indirect
+	github.com/Mzack9999/go-http-digest-auth-client v0.6.1-0.20220414142836-eb8883508809 // indirect
 	github.com/Mzack9999/go-rsync v0.0.0-20250821180103-81ffa574ef4d // indirect
 	github.com/Mzack9999/goimpacket v0.0.0-20260422121140-7085336a0415 // indirect
 	github.com/Mzack9999/gopacket v0.0.0-20260720123648-429cac97ac7a // indirect
 	github.com/OneOfOne/xxhash v1.2.8 // indirect
 	github.com/ProtonMail/go-crypto v1.5.2 // indirect
 	github.com/PuerkitoBio/goquery v1.14.0 // indirect
-	github.com/RedTeamPentesting/adauth v0.5.4 // indirect
+	github.com/RedTeamPentesting/adauth v0.5.4-0.20260511073005-3d18e8a5a687 // indirect
 	github.com/STARRY-S/zip v0.2.3 // indirect
 	github.com/Ullaakut/nmap/v3 v3.1.0 // indirect
 	github.com/VividCortex/ewma v1.2.0 // indirect
@@ -112,7 +113,7 @@ require (
 	github.com/bytedance/sonic/loader v0.5.3 // indirect
 	github.com/caddyserver/certmagic v0.25.6 // indirect
 	github.com/caddyserver/zerossl v0.1.6 // indirect
-	github.com/censys/censys-sdk-go v0.27.6 // indirect
+	github.com/censys/censys-sdk-go v0.25.30 // indirect
 	github.com/cespare/xxhash v1.1.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/charmbracelet/colorprofile v0.4.3 // indirect
@@ -128,7 +129,7 @@ require (
 	github.com/clbanning/mxj/v2 v2.7.0 // indirect
 	github.com/clipperhouse/displaywidth v0.11.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
-	github.com/cloudflare/cfssl v1.7.2 // indirect
+	github.com/cloudflare/cfssl v1.6.5 // indirect
 	github.com/cloudflare/circl v1.6.5 // indirect
 	github.com/cloudwego/base64x v0.1.7 // indirect
 	github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2 // indirect
@@ -170,7 +171,7 @@ require (
 	github.com/gaissmai/bart v0.30.0 // indirect
 	github.com/geoffgarside/ber v1.2.0 // indirect
 	github.com/getkin/kin-openapi v0.153.0 // indirect
-	github.com/gin-contrib/sse v1.2.1 // indirect
+	github.com/gin-contrib/sse v1.1.2 // indirect
 	github.com/gin-gonic/gin v1.12.0 // indirect
 	github.com/go-asn1-ber/asn1-ber v1.5.8 // indirect
 	github.com/go-faker/faker/v4 v4.12.0 // indirect
@@ -252,7 +253,7 @@ require (
 	github.com/k14s/difflib v0.0.0-20240118055029-596a7a5585c3 // indirect
 	github.com/k14s/starlark-go v0.0.0-20200720175618-3a5c849cc368 // indirect
 	github.com/kaiakz/ubuffer v0.0.0-20200803053910-dd1083087166 // indirect
-	github.com/kataras/jwt v0.3.0 // indirect
+	github.com/kataras/jwt v0.2.0 // indirect
 	github.com/kevinburke/ssh_config v1.6.0 // indirect
 	github.com/kitabisa/go-ci v1.0.3 // indirect
 	github.com/klauspost/compress v1.20.5 // indirect
@@ -292,9 +293,7 @@ require (
 	github.com/muesli/termenv v0.16.0 // indirect
 	github.com/nfnt/resize v0.0.0-20180221191011-83c6a9932646 // indirect
 	github.com/nwaples/rardecode/v2 v2.4.6 // indirect
-	github.com/oiweiwei/go-math v1.0.0 // indirect
-	github.com/oiweiwei/go-msrpc v1.6.4 // indirect
-	github.com/oiweiwei/go-oem v1.0.0 // indirect
+	github.com/oiweiwei/go-msrpc v1.2.12 // indirect
 	github.com/oiweiwei/go-smb2.fork v1.0.2 // indirect
 	github.com/oiweiwei/gokrb5.fork/v9 v9.0.8 // indirect
 	github.com/olekukonko/cat v0.0.0-20250911104152-50322a0618f6 // indirect
@@ -317,41 +316,41 @@ require (
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
 	github.com/power-devops/perfstat v0.0.0-20260916203055-22a1a467d9f0 // indirect
-	github.com/projectdiscovery/asnmap v1.2.0 // indirect
+	github.com/projectdiscovery/asnmap v1.1.1 // indirect
 	github.com/projectdiscovery/awesome-search-queries v0.0.0-20261123120545-a3c73e15d5ab // indirect
 	github.com/projectdiscovery/blackrock v0.0.4 // indirect
-	github.com/projectdiscovery/cdncheck v1.4.0 // indirect
+	github.com/projectdiscovery/cdncheck v1.3.2 // indirect
 	github.com/projectdiscovery/chaos-client v0.5.2 // indirect
-	github.com/projectdiscovery/clistats v0.1.11 // indirect
-	github.com/projectdiscovery/dsl v0.9.5 // indirect
-	github.com/projectdiscovery/fastdialer v0.6.3 // indirect
+	github.com/projectdiscovery/clistats v0.1.8 // indirect
+	github.com/projectdiscovery/dsl v0.9.0 // indirect
+	github.com/projectdiscovery/fastdialer v0.5.25 // indirect
 	github.com/projectdiscovery/fasttemplate v0.0.2 // indirect
 	github.com/projectdiscovery/fdmax v0.0.8 // indirect
 	github.com/projectdiscovery/freeport v0.0.8 // indirect
 	github.com/projectdiscovery/gcache v0.0.0-20241015120333-12546c6e3f4c // indirect
-	github.com/projectdiscovery/goconfig v0.0.2 // indirect
+	github.com/projectdiscovery/goconfig v0.0.1 // indirect
 	github.com/projectdiscovery/goja v0.0.0-20260618133720-acb73e419534 // indirect
 	github.com/projectdiscovery/goja_nodejs v0.0.0-20260618132410-8519f75f703d // indirect
-	github.com/projectdiscovery/gologger v1.1.76 // indirect
+	github.com/projectdiscovery/gologger v1.1.74 // indirect
 	github.com/projectdiscovery/gostruct v0.0.2 // indirect
 	github.com/projectdiscovery/govaluate v0.0.0-20261116133832-457ab919e307 // indirect
 	github.com/projectdiscovery/gozero v0.1.1 // indirect
-	github.com/projectdiscovery/hmap v0.0.105 // indirect
+	github.com/projectdiscovery/hmap v0.0.103 // indirect
 	github.com/projectdiscovery/interactsh v1.4.1 // indirect
-	github.com/projectdiscovery/ipranger v0.0.75 // indirect
+	github.com/projectdiscovery/ipranger v0.0.70 // indirect
 	github.com/projectdiscovery/jarm-go v0.0.0-20260910160638-430e2bae86f6 // indirect
 	github.com/projectdiscovery/ldapserver v1.0.2-0.20240219154113-dcc758ebc0cb // indirect
 	github.com/projectdiscovery/machineid v0.0.0-20250715113114-c77eb3567582 // indirect
 	github.com/projectdiscovery/mapcidr v1.1.97 // indirect
 	github.com/projectdiscovery/n3iwf v0.0.0-20230523120440-b8cd232ff1f5 // indirect
-	github.com/projectdiscovery/networkpolicy v0.1.59 // indirect
-	github.com/projectdiscovery/ratelimit v0.1.1 // indirect
-	github.com/projectdiscovery/rawhttp v0.3.3 // indirect
+	github.com/projectdiscovery/networkpolicy v0.1.56 // indirect
+	github.com/projectdiscovery/ratelimit v0.0.94 // indirect
+	github.com/projectdiscovery/rawhttp v0.2.0 // indirect
 	github.com/projectdiscovery/rdap v0.9.0 // indirect
-	github.com/projectdiscovery/retryabledns v1.0.119 // indirect
+	github.com/projectdiscovery/retryabledns v1.0.117 // indirect
 	github.com/projectdiscovery/sarif v0.1.0 // indirect
-	github.com/projectdiscovery/tlsx v1.5.0 // indirect
-	github.com/projectdiscovery/useragent v0.0.110 // indirect
+	github.com/projectdiscovery/tlsx v1.4.2 // indirect
+	github.com/projectdiscovery/useragent v0.0.109 // indirect
 	github.com/projectdiscovery/wappalyzergo v0.3.11 // indirect
 	github.com/projectdiscovery/yamldoc-go v1.0.9 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
@@ -359,7 +358,6 @@ require (
 	github.com/refraction-networking/utls v1.8.2 // indirect
 	github.com/remeh/sizedwaitgroup v1.0.0 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
-	github.com/rogpeppe/go-internal v1.16.0 // indirect
 	github.com/rs/xid v1.6.0 // indirect
 	github.com/rs/zerolog v1.35.1 // indirect
 	github.com/saintfish/chardet v0.0.0-20230101081208-5e3ef4b5456d // indirect
@@ -407,7 +405,7 @@ require (
 	github.com/vmihailenco/msgpack/v5 v5.4.1 // indirect
 	github.com/vmihailenco/tagparser v0.1.2 // indirect
 	github.com/vmihailenco/tagparser/v2 v2.0.0 // indirect
-	github.com/vulncheck-oss/go-exploit v1.63.0 // indirect
+	github.com/vulncheck-oss/go-exploit v1.61.1 // indirect
 	github.com/weppos/publicsuffix-go v0.50.4-0.20260918082853-3c3d7dc4a0cb // indirect
 	github.com/xanzy/ssh-agent v0.3.3 // indirect
 	github.com/xdg-go/pbkdf2 v1.0.0 // indirect
@@ -419,21 +417,22 @@ require (
 	github.com/yassinebenaid/godump v0.11.1 // indirect
 	github.com/yl2chen/cidranger v1.0.2 // indirect
 	github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78 // indirect
-	github.com/ysmood/fetchup v0.5.3 // indirect
+	github.com/ysmood/fetchup v0.2.4 // indirect
 	github.com/ysmood/goob v0.4.0 // indirect
 	github.com/ysmood/gop v0.4.2 // indirect
-	github.com/ysmood/got v0.41.0 // indirect
+	github.com/ysmood/got v0.40.0 // indirect
 	github.com/ysmood/gson v0.7.3 // indirect
 	github.com/ysmood/leakless v0.9.0 // indirect
 	github.com/yuin/goldmark v1.8.7 // indirect
 	github.com/yuin/goldmark-emoji v1.0.6 // indirect
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
-	github.com/zcalusic/sysinfo v1.2.3 // indirect
+	github.com/zcalusic/sysinfo v1.1.3 // indirect
 	github.com/zeebo/assert v1.3.1 // indirect
 	github.com/zeebo/blake3 v0.2.4 // indirect
 	github.com/zeebo/xxh3 v1.1.1-0.20261118193009-e05079abbd7d // indirect
-	github.com/zmap/zcrypto v0.0.0-20261015050653-aa1de3126e87 // indirect
-	github.com/zmap/zgrab2 v1.0.0 // indirect
+	github.com/zmap/rc2 v0.0.0-20190804163417-abaa70531248 // indirect
+	github.com/zmap/zcrypto v0.0.0-20240803002437-3a861682ac77 // indirect
+	github.com/zmap/zgrab2 v0.1.8 // indirect
 	gitlab.com/gitlab-org/api/client-go v1.46.0 // indirect
 	go.etcd.io/bbolt v1.5.0 // indirect
 	go.mongodb.org/mongo-driver/v2 v2.10.1 // indirect
