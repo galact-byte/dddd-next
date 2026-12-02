@@ -48,14 +48,15 @@ type Response struct {
 
 // Options configures the probe. Zero-value gives sensible defaults.
 type Options struct {
-	Targets         []string
-	Threads         int    // default 50
-	TimeoutSeconds  int    // default 10
-	FollowRedirects bool   // default false
-	TechDetect      bool   // default false
-	Proxy           string // HTTP/SOCKS5 URL; empty disables
-	Methods         string // default "GET"
-	MaxBodyBytes    int    // default 2 MiB
+	Targets          []string
+	Threads          int    // default 50
+	TimeoutSeconds   int    // default 10
+	FollowRedirects  bool   // default false
+	TechDetect       bool   // default false
+	Proxy            string // HTTP/SOCKS5 URL; empty disables
+	NoFallbackScheme bool   // preserve an explicit input URL scheme
+	Methods          string // default "GET"
+	MaxBodyBytes     int    // default 2 MiB
 	// RequestPaths probes each path on every target (httpx -path). Used for
 	// product-path fingerprinting (/nacos/, /druid/, ...); empty probes the root.
 	RequestPaths []string
@@ -106,15 +107,16 @@ func (p *Probe) Run(ctx context.Context) (<-chan Response, error) {
 	out := make(chan Response, 128)
 
 	runnerOpts := runner.Options{
-		InputTargetHost: goflags.StringSlice(targets),
-		Methods:         p.opts.Methods,
-		Threads:         p.opts.Threads,
-		Timeout:         p.opts.TimeoutSeconds,
-		FollowRedirects: p.opts.FollowRedirects,
-		TechDetect:      p.opts.TechDetect,
-		HTTPProxy:       p.opts.Proxy,
-		Silent:          true,
-		NoColor:         true,
+		InputTargetHost:  goflags.StringSlice(targets),
+		Methods:          p.opts.Methods,
+		Threads:          p.opts.Threads,
+		Timeout:          p.opts.TimeoutSeconds,
+		FollowRedirects:  p.opts.FollowRedirects,
+		TechDetect:       p.opts.TechDetect,
+		HTTPProxy:        p.opts.Proxy,
+		NoFallbackScheme: p.opts.NoFallbackScheme,
+		Silent:           true,
+		NoColor:          true,
 		// httpx writes every probed URL to stdout by default; we surface results
 		// through OnResult instead, so silence its own output (it floods the
 		// product-path stage with hundreds of lines).

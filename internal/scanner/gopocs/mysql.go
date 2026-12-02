@@ -9,7 +9,9 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
+	"dddd-next/internal/netguard"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 type mysqlCracker struct{}
@@ -22,6 +24,20 @@ func (mysqlCracker) Try(ctx context.Context, host string, port int, cred Credent
 		cred.User, cred.Pass, addr, timeout, timeout, timeout)
 
 	db, err := sql.Open("mysql", dsn)
+	if netguard.Enabled() {
+		if db != nil {
+			_ = db.Close()
+		}
+		cfg := mysql.NewConfig()
+		cfg.User, cfg.Passwd, cfg.Net, cfg.Addr = cred.User, cred.Pass, "tcp", addr
+		cfg.Timeout, cfg.ReadTimeout, cfg.WriteTimeout = timeout, timeout, timeout
+		cfg.DialFunc = (netguard.Dialer{Operation: "exploit"}).DialContext
+		connector, connectorErr := mysql.NewConnector(cfg)
+		if connectorErr != nil {
+			return false, connectorErr
+		}
+		db, err = sql.OpenDB(connector), nil
+	}
 	if err != nil {
 		return false, err
 	}

@@ -43,10 +43,10 @@ func TestScanPortsPreservesRealHTTPServiceDespiteAnomalyThresholds(t *testing.T)
 	p := &Pipeline{cfg: cfg, auditor: audit.Disabled()}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	got := p.scanPorts(ctx, []string{"127.0.0.1"})
+	got, err := p.scanPorts(ctx, []string{"127.0.0.1"})
 	want := []portscan.Result{{Host: "127.0.0.1", Port: port}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("real HTTP service removed by contiguous-port heuristic: got %v want %v", got, want)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("real HTTP service removed by contiguous-port heuristic: got %v want %v err=%v", got, want, err)
 	}
 	services := p.detectServices(ctx, got)
 	if services[fmt.Sprintf("127.0.0.1:%d", port)] != "http" {
@@ -95,7 +95,7 @@ func TestScanPortsAlreadyCancelledReturnsPromptly(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	started := time.Now()
-	if got := p.scanPorts(ctx, []string{"127.0.0.1"}); len(got) != 0 {
+	if got, _ := p.scanPorts(ctx, []string{"127.0.0.1"}); len(got) != 0 {
 		t.Fatalf("cancelled scan returned %v", got)
 	}
 	if elapsed := time.Since(started); elapsed > 2*time.Second {
@@ -120,7 +120,7 @@ func TestScanPortsPreservesHostAboveCountThreshold(t *testing.T) {
 	p := &Pipeline{cfg: cfg, auditor: audit.Disabled()}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if got := p.scanPorts(ctx, []string{"127.0.0.1"}); len(got) != 3 {
-		t.Fatalf("host exceeding warning threshold lost ports: got %d want 3", len(got))
+	if got, err := p.scanPorts(ctx, []string{"127.0.0.1"}); err != nil || len(got) != 3 {
+		t.Fatalf("host exceeding warning threshold lost ports: got %d want 3 err=%v", len(got), err)
 	}
 }

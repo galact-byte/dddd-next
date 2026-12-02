@@ -15,7 +15,7 @@ type smbCracker struct{}
 func (smbCracker) Service() string { return "smb" }
 
 func (smbCracker) Try(ctx context.Context, host string, port int, cred Credential, timeout time.Duration) (bool, error) {
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), timeout)
+	conn, err := dialNative(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)), timeout)
 	if err != nil {
 		return false, err
 	}

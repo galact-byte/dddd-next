@@ -28,9 +28,9 @@ func TestScannedUnidentifiedPortIsInAssetCSV(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.Ports = strconv.Itoa(port)
 	p := &Pipeline{cfg: cfg, assets: assets, auditor: audit.Disabled()}
-	found := p.scanPorts(context.Background(), []string{"127.0.0.1"})
-	if len(found) != 1 {
-		t.Fatalf("ports=%v", found)
+	found, err := p.scanPorts(context.Background(), []string{"127.0.0.1"})
+	if err != nil || len(found) != 1 {
+		t.Fatalf("ports=%v err=%v", found, err)
 	}
 	if err := p.Close(); err != nil {
 		t.Fatal(err)

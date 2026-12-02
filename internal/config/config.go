@@ -25,6 +25,7 @@ type Config struct {
 	NoSubBrute         bool
 	NoPassiveSubfinder bool
 	ProxyURL           string
+	NoFallbackScheme   bool
 
 	PingFirst         bool
 	TCPPing           bool
@@ -56,9 +57,12 @@ type Config struct {
 	ExcludeTags     []string
 
 	NoBrute      bool
+	NoWebPoc     bool
 	NoPoc        bool
 	NoGoPoc      bool
 	NoInteractsh bool
+	Headless     bool
+	Code         bool
 
 	CustomCreds     []string
 	CustomCredsFile string
@@ -164,6 +168,7 @@ func ParseArgs(args []string) (Config, error) {
 	fs.BoolVar(&cfg.NoPassiveSubfinder, "ns", cfg.NoPassiveSubfinder, "skip passive subdomain enumeration (subfinder)")
 	fs.BoolVar(&cfg.NoPassiveSubfinder, "no-subfinder", cfg.NoPassiveSubfinder, "skip passive subdomain enumeration (legacy long alias)")
 	fs.StringVar(&cfg.ProxyURL, "proxy", cfg.ProxyURL, "HTTP/SOCKS5 proxy URL")
+	fs.BoolVar(&cfg.NoFallbackScheme, "no-fallback-scheme", cfg.NoFallbackScheme, "preserve the HTTP/HTTPS scheme specified in URL targets")
 
 	fs.BoolVar(&cfg.PingFirst, "ping", cfg.PingFirst, "ICMP-ping first, only scan responding hosts")
 	fs.BoolVar(&cfg.TCPPing, "tp", cfg.TCPPing, "TCP-connect liveness probe (use with or instead of -ping)")
@@ -216,8 +221,11 @@ func ParseArgs(args []string) (Config, error) {
 
 	fs.BoolVar(&cfg.NoBrute, "no-brute", cfg.NoBrute, "skip weak-credential brute-force")
 	fs.BoolVar(&cfg.NoBrute, "nb", cfg.NoBrute, "skip weak-credential brute-force (legacy alias)")
+	fs.BoolVar(&cfg.NoWebPoc, "no-web-poc", cfg.NoWebPoc, "skip Nuclei and Shiro checks without disabling weak credential checks")
 	fs.BoolVar(&cfg.NoPoc, "no-poc", cfg.NoPoc, "skip all POC/exploit checks")
 	fs.BoolVar(&cfg.NoPoc, "npoc", cfg.NoPoc, "skip all POC/exploit checks (legacy alias)")
+	fs.BoolVar(&cfg.Headless, "headless", false, "enable headless templates; controlled scans require kernel isolation")
+	fs.BoolVar(&cfg.Code, "code", false, "enable code templates; controlled scans require kernel isolation")
 	fs.BoolVar(&cfg.NoGoPoc, "ngp", cfg.NoGoPoc, "skip gopocs only (nuclei+shiro still run)")
 	fs.BoolVar(&cfg.NoGoPoc, "no-golang-poc", cfg.NoGoPoc, "skip gopocs only (legacy alias)")
 	fs.BoolVar(&cfg.NoInteractsh, "ni", cfg.NoInteractsh, "disable interactsh OOB server")
@@ -356,6 +364,9 @@ func ParseArgs(args []string) (Config, error) {
 func (c Config) Validate() error {
 	if c.Subcommand != "" {
 		return nil
+	}
+	if (c.Headless || c.Code) && (c.NoPoc || c.NoWebPoc) {
+		return errors.New("config: headless/code require enabled web POC checks")
 	}
 	if len(c.Targets) == 0 {
 		return errors.New("config: no targets supplied (-t required)")

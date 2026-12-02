@@ -474,4 +474,12 @@ require (
 // httpx: keep the active rate limiter by pointer; see third_party/README.md.
 replace github.com/projectdiscovery/httpx => ./third_party/httpx
 
+replace github.com/praetorian-inc/fingerprintx => ./third_party/fingerprintx
+
+replace github.com/projectdiscovery/nuclei/v3 => ./third_party/nuclei
+
+replace github.com/jcmturner/gokrb5/v8 => ./third_party/gokrb5
+
+replace github.com/projectdiscovery/retryabledns => ./third_party/retryabledns
+
 replace github.com/tomatome/grdp => github.com/shadow1ng/grdp v1.0.3

@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"dddd-next/internal/netguard"
+
 	"github.com/praetorian-inc/fingerprintx/pkg/plugins"
 	"github.com/praetorian-inc/fingerprintx/pkg/scan"
 )
@@ -83,7 +85,7 @@ func (d *Detector) Detect(ctx context.Context, endpoints []Endpoint) <-chan Resu
 				wg.Wait()
 				return
 			}
-			addr, ok := resolveAddr(ep.Host)
+			addr, ok := controlledAddr(ep.Host)
 			if !ok {
 				if d.opts.OnComplete != nil {
 					d.opts.OnComplete(fmt.Errorf("unable to resolve endpoint"))
@@ -117,8 +119,13 @@ func (d *Detector) detectOne(ctx context.Context, ep Endpoint, addr netip.Addr, 
 		Address: netip.AddrPortFrom(addr, uint16(ep.Port)),
 		Host:    ep.Host,
 	}
+	if netguard.Enabled() {
+		target.Context = ctx
+		target.DialContext = (netguard.Dialer{Operation: "active_scan"}).DialContext
+		target.AuthenticationDialContext = (netguard.Dialer{Operation: "exploit"}).DialContext
+	}
 	res := Result{Host: ep.Host, Port: ep.Port}
-	// SimpleScanTarget takes no ctx; it bounds itself with DefaultTimeout.
+	// Controlled targets keep the hostname until the gateway authorizes it.
 	svc, scanErr := d.config.SimpleScanTarget(target)
 	if scanErr == nil && svc != nil {
 		res.Service = svc.Protocol
@@ -131,6 +138,18 @@ func (d *Detector) detectOne(ctx context.Context, ep Endpoint, addr netip.Addr, 
 		return ctx.Err()
 	}
 	return scanErr
+}
+
+func controlledAddr(host string) (netip.Addr, bool) {
+	if !netguard.Enabled() {
+		return resolveAddr(host)
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr, true
+	}
+	// No DNS is performed here. The SDK dial hook uses Host; this address
+	// only supplies the port and its metadata is not exported by Detector.
+	return netip.IPv4Unspecified(), host != ""
 }
 
 // resolveAddr turns an IP literal or hostname into a netip.Addr; fingerprintx

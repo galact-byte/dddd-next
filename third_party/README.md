@@ -52,3 +52,29 @@ go vet -p=2 ./...
 - 同步工具从 Go 模块缓存复制源码，不向缓存中的文件打补丁。
 - `.gitignore` 已对本地副本放行，避免上游嵌入的 HTML 被全局 `*.html` 规则漏掉。升级时检查源码与资源是否完整入库。
 - 只保留必要的本地修复，不额外改写上游业务逻辑；补丁应保持可审查、可移除。
+
+## 扫描依赖：受控拨号补丁
+
+- fingerprintx 固定为 `v1.1.15`，来源及未修改模块的校验和见 [fingerprintx-upstream.json](fingerprintx-upstream.json)。本地副本为 `third_party/fingerprintx/`，保留 Apache-2.0 的 `LICENSE` 与附带第三方许可证。
+- Nuclei 固定为 `v3.11.1`，来源及未修改模块的校验和见 [nuclei-upstream.json](nuclei-upstream.json)。本地副本为 `third_party/nuclei/`，保留 MIT 的 `LICENSE.md` 与 JS 库目录的附带许可证。
+- gokrb5 固定为 `v8.4.4`，来源见 [gokrb5-upstream.json](gokrb5-upstream.json)，保留 Apache-2.0 的 `LICENSE`；retryabledns 固定为 `v1.0.117`，来源见 [retryabledns-upstream.json](retryabledns-upstream.json)，保留 MIT 的 `LICENSE.md`。
+- 根 `go.mod` 的本地 `replace` 自动生效；不修改全局模块缓存，不升级这些依赖的版本，也不更改独立运行时的默认授权策略。
+- 可审查补丁为 [fingerprintx-controlled-network.patch](fingerprintx-controlled-network.patch)、[nuclei-controlled-network.patch](nuclei-controlled-network.patch)、[gokrb5-controlled-network.patch](gokrb5-controlled-network.patch) 与 [retryabledns-controlled-network.patch](retryabledns-controlled-network.patch)。以未修改的固定版本源码为基线，包含新增文件。
+- fingerprintx 的普通 TCP/UDP、TLS 与 SSH 登录入口接受受控拨号；SSH 登录单独使用 `exploit` 权限，不能借用普通服务识别权限。Nuclei 增加按执行实例绑定的拨号注入，并接入 HTTP、原始 HTTP、网络协议、SSL、WebSocket、SSH、rsync 与 Kerberos 原始报文发送入口。原始 HTTP 的单次请求选项也必须保留受控拨号，不能用覆盖选项清掉限制。
+- 回归位于 `internal/discovery/servicedetect/` 与 `internal/scanner/nuclei/netguard*_test.go`，包含拒绝后不能直连，以及 TCP、UDP、域名、TLS、真实 SSL 模板和 Kerberos 原始报文的允许路径。测试通过不表示整个 Nuclei 的全部网络入口已经受控。
+
+### 底层 DNS、Kerberos 与生命周期
+
+此前确认的 Kerberos 服务票据和 DNS 模板内部直连已接入受控拨号，包含 KDC 的 SRV 发现。Nuclei 模板 DSL 的解析函数按执行实例绑定受控上下文，变量、请求路径、匹配器、提取器与渲染入口复用同一限制；关闭引擎会取消在途查询，已编译对象不得恢复联网。对应允许、拒绝、关闭与跨实例隔离回归位于 `internal/scanner/nuclei/netguard*_test.go`。
+
+原始 ICMP/SYN 由调用端的受控执行器处理，而不是伪装成 TCP 代理流量；原始 SYN 不可用时必须明确失败，不回退 TCP connect。第三方检索与 Interactsh 的配套后端通过外发网关逐请求审批；未配置 OOB 服务时保持关闭，不能回退公共服务。受控 Interactsh HTTP 客户端不能被普通目标代理覆盖，轮询与回调结束后才能关闭该轮结果流。
+
+SDK 初始化时，关闭更新或配置受控拨号的实例均跳过独立版本检查和模板更新，避免更新客户端绕过受控通道。回归 `lib/controlled_updates_test.go` 以独立进程验证这两种配置不会产生启动版本请求；更新传输在测试中被截获，不访问公共更新服务。
+
+配套调用端的 Windows 隔离执行器已通过真实 headless/签名 code 模板命中、越界接收端和三条退出清理路径的本地验收；该能力默认关闭，要求已安装的 Sandboxie、受控执行器及对应授权。其他平台不因此获得同等隔离支持，现有测试也不代表全进程抓包或任意网络协议均已验证。
+
+### 维护与回滚
+
+这四份源码目前手动维护，现有 httpx 自动同步工作流不会替它们更新源码。升级时同时核对根模块版本、来源记录、完整源码与许可证，重新生成并复核补丁，重跑拒绝、允许和停止回归；不能只改版本号或来源记录。现有依赖维护检查对这四个副本尚未增加专用一致性校验。
+
+本地核对补丁与当前源码是否对应，可在仓库根目录执行 `git apply --reverse --check third_party/fingerprintx-controlled-network.patch` 及其余三个依赖的对应命令。该命令只检查、不回退文件。真正移除本地替换会恢复上游自行建连行为，必须同时保留受限启动策略，不得当作兼容性重试自动执行。

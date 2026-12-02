@@ -26,6 +26,19 @@ func TestShouldRunGoPocsHonorsSkipFlags(t *testing.T) {
 	}
 }
 
+func TestWebPocSwitchKeepsWeakCredentialChecksEnabled(t *testing.T) {
+	cfg, err := config.ParseArgs([]string{"dddd", "-t", "127.0.0.1", "-no-web-poc"})
+	if err != nil {
+		t.Fatalf("independent web POC control rejected: %v", err)
+	}
+	if !shouldRunGoPocs(cfg) {
+		t.Fatal("disabling web POCs must not disable weak credential checks")
+	}
+	if shouldRunShiro(cfg) {
+		t.Fatal("disabled web POCs must not run Shiro checks")
+	}
+}
+
 func TestShouldRunShiroHonorsPOCControls(t *testing.T) {
 	if !shouldRunShiro(config.Config{}) {
 		t.Fatal("default config should run Shiro checks")
@@ -77,7 +90,7 @@ func TestBuildNucleiOptionsHonorsCLIControls(t *testing.T) {
 }
 
 func TestBuildHTTPProbeOptionsHonorsWebFlags(t *testing.T) {
-	cfg := config.Config{WebThreads: 17, WebTimeout: 9, ProxyURL: "socks5://127.0.0.1:1080"}
+	cfg := config.Config{WebThreads: 17, WebTimeout: 9, ProxyURL: "socks5://127.0.0.1:1080", NoFallbackScheme: true}
 
 	opts := buildHTTPProbeOptions(cfg, []string{"example.com"}, nil)
 
@@ -89,6 +102,9 @@ func TestBuildHTTPProbeOptionsHonorsWebFlags(t *testing.T) {
 	}
 	if opts.Proxy != "socks5://127.0.0.1:1080" {
 		t.Fatalf("Proxy = %q", opts.Proxy)
+	}
+	if !opts.NoFallbackScheme {
+		t.Fatal("NoFallbackScheme was not propagated")
 	}
 }
 

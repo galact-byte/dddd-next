@@ -44,7 +44,7 @@ func rdpLogin(ctx context.Context, ip, domain, user, password string, port int, 
 		}
 	}()
 
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(ip, strconv.Itoa(port)), timeout)
+	conn, err := dialNative(ctx, "tcp", net.JoinHostPort(ip, strconv.Itoa(port)), timeout)
 	if err != nil {
 		return err
 	}

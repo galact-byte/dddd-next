@@ -239,10 +239,10 @@ func TestBuildSDKOptions(t *testing.T) {
 	o.Proxy = []string{"http://127.0.0.1:7890"}
 	opts := buildSDKOptions(o)
 	// We can't deeply inspect closures, but we can assert the count grew
-	// proportional to which fields were set: TemplatesDir, Filters,
-	// Concurrency, Verbosity, Disable-update, Proxy, ResponseReadSize = 7.
-	if len(opts) != 7 {
-		t.Errorf("expected 7 SDK options, got %d", len(opts))
+	// proportional to which fields were set: Logger, TemplatesDir, Filters,
+	// Concurrency, Verbosity, Disable-update, Proxy, ResponseReadSize = 8.
+	if len(opts) != 8 {
+		t.Errorf("expected 8 SDK options, got %d", len(opts))
 	}
 }
 

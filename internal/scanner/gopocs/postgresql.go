@@ -7,7 +7,9 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/lib/pq"
+	"dddd-next/internal/netguard"
+
+	"github.com/lib/pq"
 )
 
 type postgresCracker struct{}
@@ -23,6 +25,17 @@ func (postgresCracker) Try(ctx context.Context, host string, port int, cred Cred
 		host, port, cred.User, cred.Pass, connTimeout)
 
 	db, err := sql.Open("postgres", dsn)
+	if netguard.Enabled() {
+		if db != nil {
+			_ = db.Close()
+		}
+		connector, connectorErr := pq.NewConnector(dsn)
+		if connectorErr != nil {
+			return false, connectorErr
+		}
+		connector.Dialer(netguard.Dialer{Operation: "exploit"})
+		db, err = sql.OpenDB(connector), nil
+	}
 	if err != nil {
 		return false, err
 	}

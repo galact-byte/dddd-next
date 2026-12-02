@@ -1,0 +1,2379 @@
+--- a/third_party/nuclei/.gitignore
++++ b/third_party/nuclei/.gitignore
+@@ -52,4 +52,10 @@
+ *.pprof
+ *.trace
+ *.mem
+-*.cpu
+\ No newline at end of file
++*.cpu
++
++# Preserve bundled upstream sources, documentation assets and signing fixtures.
++!.gitignore
++!/static/*.png
++!/pkg/templates/signer/.nuclei-config/
++!/pkg/templates/signer/.nuclei-config/**
+\ No newline at end of file
+--- /dev/null
++++ b/third_party/nuclei/lib/controlled.go
+@@ -0,0 +1,20 @@
++package nuclei
++
++import (
++	"context"
++	"net"
++
++	"github.com/projectdiscovery/utils/errkit"
++)
++
++// WithControlledDialer installs a trusted embedding transport before SDK initialization.
++// Templates cannot change this callback. A failed callback never falls back to a direct dial.
++func WithControlledDialer(dial func(context.Context, string, string) (net.Conn, error)) NucleiSDKOptions {
++	return func(e *NucleiEngine) error {
++		if dial == nil {
++			return errkit.New("controlled dialer must not be nil")
++		}
++		e.opts.ControlledDialContext = dial
++		return nil
++	}
++}
+--- /dev/null
++++ b/third_party/nuclei/lib/controlled_interactsh_test.go
+@@ -0,0 +1,47 @@
++package nuclei
++
++import (
++	"context"
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
++	"github.com/projectdiscovery/retryablehttp-go"
++)
++
++type oobTestTransport struct{ calls int }
++
++func (t *oobTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
++	t.calls++
++	return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"message":"registration successful"}`)), Request: req}, nil
++}
++func TestControlledInteractshClientSurvivesTargetProxy(t *testing.T) {
++	transport := &oobTestTransport{}
++	client := retryablehttp.NewWithHTTPClient(&http.Client{Transport: transport}, retryablehttp.Options{RetryMax: 0})
++	options := interactsh.DefaultOptions(nil, nil, nil)
++	options.ServerURL = "https://oob.invalid"
++	options.HTTPClient = client
++	options.NoInteractsh = false
++	options.DisableHttpFallback = true
++	options.PollDuration = time.Hour
++	options.CooldownPeriod = 0
++	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		http.Error(w, "target proxy must not receive OOB traffic", http.StatusForbidden)
++	}))
++	defer proxy.Close()
++	engine, err := NewNucleiEngineCtx(context.Background(), DisableUpdateCheck(), WithProxy([]string{proxy.URL}, true), WithInteractshOptions(InteractshOpts(*options)))
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer engine.Close()
++	if _, err := engine.interactshClient.URL(); err != nil {
++		t.Fatalf("OOB registration did not use injected gate: %v", err)
++	}
++	if transport.calls != 1 {
++		t.Fatalf("gate calls = %d, want one registration", transport.calls)
++	}
++}
+--- /dev/null
++++ b/third_party/nuclei/lib/controlled_updates_test.go
+@@ -0,0 +1,80 @@
++package nuclei
++
++import (
++	"context"
++	"fmt"
++	"io"
++	"net"
++	"net/http"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	updateutils "github.com/projectdiscovery/utils/update"
++)
++
++type startupUpdateTransport struct{ calls atomic.Int32 }
++
++func (transport *startupUpdateTransport) RoundTrip(request *http.Request) (*http.Response, error) {
++	transport.calls.Add(1)
++	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"tools":[],"ignore-hash":""}`)), Request: request}, nil
++}
++
++func TestControlledStartupSkipsUpdateRequests(t *testing.T) {
++	mode := os.Getenv("NUCLEI_STARTUP_UPDATE_TEST")
++	if mode == "" {
++		binary, err := os.Executable()
++		if err != nil {
++			t.Fatal(err)
++		}
++		for _, mode := range []string{"disabled", "controlled"} {
++			t.Run(mode, func(t *testing.T) {
++				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
++				defer cancel()
++				configDir := t.TempDir()
++				if err := os.WriteFile(filepath.Join(configDir, ".nuclei-ignore"), []byte("tags: []\nfiles: []\n"), 0600); err != nil {
++					t.Fatal(err)
++				}
++				child := exec.CommandContext(ctx, binary, "-test.run=^TestControlledStartupSkipsUpdateRequests$", "-test.count=1", "-test.v")
++				child.Env = append(os.Environ(), "NUCLEI_STARTUP_UPDATE_TEST="+mode, "NUCLEI_CONFIG_DIR="+configDir)
++				if output, err := child.CombinedOutput(); err != nil {
++					t.Fatalf("isolated %s initialization: %v\n%s", mode, err, output)
++				} else {
++					t.Logf("%s", output)
++				}
++			})
++		}
++		return
++	}
++	transport := &startupUpdateTransport{}
++	previous := updateutils.DefaultHttpClient.Transport
++	updateutils.DefaultHttpClient.Transport = transport
++	defer func() { updateutils.DefaultHttpClient.Transport = previous }()
++	DefaultConfig.SetTemplatesDir(t.TempDir())
++	options := []NucleiSDKOptions{func(engine *NucleiEngine) error {
++		engine.Options().NoInteractsh = true
++		return nil
++	}}
++	if mode == "disabled" {
++		options = append(options, DisableUpdateCheck())
++	} else {
++		if !DefaultConfig.CanCheckForUpdates() {
++			t.Fatal("controlled-mode fixture must leave the global update check enabled")
++		}
++		options = append(options, WithControlledDialer(func(context.Context, string, string) (net.Conn, error) {
++			return nil, fmt.Errorf("test execution denies network")
++		}))
++	}
++	engine, err := NewNucleiEngineCtx(context.Background(), options...)
++	if err != nil {
++		t.Fatal(err)
++	}
++	engine.Close()
++	if calls := transport.calls.Load(); calls != 0 {
++		t.Fatalf("%s initialization issued %d startup update requests, want zero", mode, calls)
++	}
++}
+--- a/third_party/nuclei/lib/sdk.go
++++ b/third_party/nuclei/lib/sdk.go
+@@ -70,6 +70,7 @@
+ 
+ 	// unexported core fields
+ 	ctx              context.Context
++	controlledCancel context.CancelFunc
+ 	interactshClient *interactsh.Client
+ 	catalog          catalog.Catalog
+ 	rateLimiter      *ratelimit.Limiter
+@@ -235,6 +236,9 @@
+ }
+ 
+ func (e *NucleiEngine) closeInternal() {
++	if e.controlledCancel != nil {
++		e.controlledCancel()
++	}
+ 	if e.interactshClient != nil {
+ 		e.interactshClient.Close()
+ 	}
+--- a/third_party/nuclei/lib/sdk_private.go
++++ b/third_party/nuclei/lib/sdk_private.go
+@@ -173,6 +173,14 @@
+ 		e.ownsParser = true
+ 	}
+ 
++	if e.opts.ControlledDialContext != nil {
++		parent := e.opts.ControlledContext
++		if parent == nil {
++			parent = ctx
++		}
++		e.opts.ControlledContext, e.controlledCancel = context.WithCancel(parent)
++	}
++
+ 	if protocolstate.ShouldInit(e.opts.ExecutionId) {
+ 		_ = protocolinit.Init(e.opts)
+ 	}
+@@ -209,7 +217,7 @@
+ 		return err
+ 	}
+ 	e.interactshOpts.IssuesClient = e.rc
+-	if e.httpClient != nil {
++	if e.httpClient != nil && e.interactshOpts.HTTPClient == nil {
+ 		e.interactshOpts.HTTPClient = e.httpClient
+ 	}
+ 	if e.interactshClient, err = interactsh.New(e.interactshOpts); err != nil {
+@@ -332,12 +340,10 @@
+ 		e.httpxClient = nucleiUtils.GetInputLivenessChecker(client)
+ 	}
+ 
+-	// Only Happens once regardless how many times this function is called
+-	// This will update ignore file to filter out templates with weak matchers to avoid false positives
+-	// and also upgrade templates to latest version if available
+-	installer.NucleiSDKVersionCheck()
+-
+-	if DefaultConfig.CanCheckForUpdates() {
++	// Version and template updates are external traffic, not target traffic.
++	// A controlled transport must never inherit the updater's direct HTTP client.
++	if e.opts.ControlledDialContext == nil && DefaultConfig.CanCheckForUpdates() {
++		installer.NucleiSDKVersionCheck()
+ 		return e.processUpdateCheckResults()
+ 	}
+ 	return nil
+--- a/third_party/nuclei/pkg/fuzz/execute.go
++++ b/third_party/nuclei/pkg/fuzz/execute.go
+@@ -309,8 +309,9 @@
+ 	}
+ 
+ 	result, err := render.Render(render.Input{
+-		Text:   input,
+-		Values: data,
++		Options: rule.options.Options,
++		Text:    input,
++		Values:  data,
+ 	})
+ 	if err != nil {
+ 		return input, err
+@@ -339,6 +340,7 @@
+ 			}
+ 
+ 			got, err := render.Render(render.Input{
++				Options:      rule.options.Options,
+ 				Text:         fmt.Sprint(v),
+ 				Values:       data,
+ 				Interactsh:   rule.options.Interactsh,
+--- a/third_party/nuclei/pkg/fuzz/parts.go
++++ b/third_party/nuclei/pkg/fuzz/parts.go
+@@ -214,6 +214,7 @@
+ 	}, rule.options.Options.Vars.AsMap(), input.Values)
+ 
+ 	result, err := render.Render(render.Input{
++		Options:      rule.options.Options,
+ 		Text:         payload,
+ 		Values:       values,
+ 		Interactsh:   rule.options.Interactsh,
+--- a/third_party/nuclei/pkg/js/libs/kerberos/kerberosx.go
++++ b/third_party/nuclei/pkg/js/libs/kerberos/kerberosx.go
+@@ -1,13 +1,14 @@
+ package kerberos
+ 
+ import (
++	"fmt"
+ 	"strings"
+ 
+-	"github.com/projectdiscovery/goja"
+ 	kclient "github.com/jcmturner/gokrb5/v8/client"
+ 	kconfig "github.com/jcmturner/gokrb5/v8/config"
+ 	"github.com/jcmturner/gokrb5/v8/iana/errorcode"
+ 	"github.com/jcmturner/gokrb5/v8/messages"
++	"github.com/projectdiscovery/goja"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+ 	ConversionUtil "github.com/projectdiscovery/utils/conversion"
+@@ -248,6 +249,11 @@
+ 	c.nj.Require(SPN != "", "SPN cannot be empty")
+ 
+ 	executionId := c.nj.ExecutionId()
++	dialers := protocolstate.GetDialersWithId(executionId)
++	if dialers == nil {
++		return TGS{}, fmt.Errorf("dialers not initialized for %s", executionId)
++	}
++	networkConfig := c.Krb5Config.WithDNSResolver(c.nj.Context(), dialers.Fastdialer.Dial)
+ 
+ 	if len(c.Krb5Config.Realms) > 0 {
+ 		// this means dc address was given
+@@ -266,7 +272,7 @@
+ 	} else {
+ 		// here net.Dialer is used instead of fastdialer hence get possible addresses
+ 		// and check if they are allowed by network policy
+-		_, kdcs, _ := c.Krb5Config.GetKDCs(c.Realm, true)
++		_, kdcs, _ := networkConfig.GetKDCs(c.Realm, true)
+ 		for _, v := range kdcs {
+ 			if !protocolstate.IsHostAllowed(executionId, v) {
+ 				c.nj.Throw("KDC address %v blacklisted by network policy", v)
+@@ -275,7 +281,8 @@
+ 	}
+ 
+ 	// client does not actually attempt connection it manages state here
+-	client := kclient.NewWithPassword(User, c.Realm, Pass, c.Krb5Config, kclient.DisablePAFXFAST(true))
++	client := kclient.NewWithPassword(User, c.Realm, Pass, networkConfig,
++		kclient.DisablePAFXFAST(true), kclient.WithDialContext(c.nj.Context(), dialers.Fastdialer.Dial))
+ 	defer client.Destroy()
+ 
+ 	resp := TGS{}
+--- a/third_party/nuclei/pkg/js/libs/kerberos/sendtokdc.go
++++ b/third_party/nuclei/pkg/js/libs/kerberos/sendtokdc.go
+@@ -63,17 +63,17 @@
+ 
+ // sendToKDCTcp sends a message to the KDC via TCP.
+ func sendToKDCTcp(kclient *Client, msg string) ([]byte, error) {
+-	_, kdcs, err := kclient.Krb5Config.GetKDCs(kclient.Realm, true)
+-	kclient.nj.HandleError(err, "error getting KDCs")
+-	kclient.nj.Require(len(kdcs) > 0, "no KDCs found")
+-
+ 	executionId := kclient.nj.ExecutionId()
+ 	dialers := protocolstate.GetDialersWithId(executionId)
+ 	if dialers == nil {
+ 		return nil, fmt.Errorf("dialers not initialized for %s", executionId)
+ 	}
+-
+ 	dialCtx := kclient.nj.Context()
++	_, kdcs, err := kclient.Krb5Config.WithDNSResolver(dialCtx, dialers.Fastdialer.Dial).GetKDCs(kclient.Realm, true)
++	if err != nil {
++		return nil, err
++	}
++	kclient.nj.Require(len(kdcs) > 0, "no KDCs found")
+ 	var errs []string
+ 	for i := 1; i <= len(kdcs); i++ {
+ 		host, port, err := net.SplitHostPort(kdcs[i])
+@@ -90,7 +90,7 @@
+ 			_ = tcpConn.Close()
+ 		}()
+ 		_ = tcpConn.SetDeadline(time.Now().Add(time.Duration(kclient.config.timeout) * time.Second)) //read and write deadline
+-		rb, err := sendTCP(tcpConn.(*net.TCPConn), []byte(msg))
++		rb, err := sendTCP(tcpConn, []byte(msg))
+ 		if err != nil {
+ 			errs = append(errs, fmt.Sprintf("error sending to %s: %v", kdcs[i], err))
+ 			continue
+@@ -105,16 +105,17 @@
+ 
+ // sendToKDCUdp sends a message to the KDC via UDP.
+ func sendToKDCUdp(kclient *Client, msg string) ([]byte, error) {
+-	_, kdcs, err := kclient.Krb5Config.GetKDCs(kclient.Realm, true)
+-	kclient.nj.HandleError(err, "error getting KDCs")
+-	kclient.nj.Require(len(kdcs) > 0, "no KDCs found")
+-
+ 	executionId := kclient.nj.ExecutionId()
+ 	dialers := protocolstate.GetDialersWithId(executionId)
+ 	if dialers == nil {
+ 		return nil, fmt.Errorf("dialers not initialized for %s", executionId)
+ 	}
+ 	dialCtx := kclient.nj.Context()
++	_, kdcs, err := kclient.Krb5Config.WithDNSResolver(dialCtx, dialers.Fastdialer.Dial).GetKDCs(kclient.Realm, true)
++	if err != nil {
++		return nil, err
++	}
++	kclient.nj.Require(len(kdcs) > 0, "no KDCs found")
+ 	var errs []string
+ 	for i := 1; i <= len(kdcs); i++ {
+ 		host, port, err := net.SplitHostPort(kdcs[i])
+@@ -131,7 +132,7 @@
+ 			_ = udpConn.Close()
+ 		}()
+ 		_ = udpConn.SetDeadline(time.Now().Add(time.Duration(kclient.config.timeout) * time.Second)) //read and write deadline
+-		rb, err := sendUDP(udpConn.(*net.UDPConn), []byte(msg))
++		rb, err := sendUDP(udpConn, []byte(msg))
+ 		if err != nil {
+ 			errs = append(errs, fmt.Sprintf("error sending to %s: %v", kdcs[i], err))
+ 			continue
+@@ -146,7 +147,7 @@
+ }
+ 
+ // sendUDP sends bytes to connection over UDP.
+-func sendUDP(conn *net.UDPConn, b []byte) ([]byte, error) {
++func sendUDP(conn net.Conn, b []byte) ([]byte, error) {
+ 	var r []byte
+ 	defer func() {
+ 		_ = conn.Close()
+@@ -156,7 +157,7 @@
+ 		return r, fmt.Errorf("error sending to (%s): %v", conn.RemoteAddr().String(), err)
+ 	}
+ 	udpbuf := make([]byte, 4096)
+-	n, _, err := conn.ReadFrom(udpbuf)
++	n, err := conn.Read(udpbuf)
+ 	r = udpbuf[:n]
+ 	if err != nil {
+ 		return r, fmt.Errorf("sending over UDP failed to %s: %v", conn.RemoteAddr().String(), err)
+@@ -168,7 +169,7 @@
+ }
+ 
+ // sendTCP sends bytes to connection over TCP.
+-func sendTCP(conn *net.TCPConn, b []byte) ([]byte, error) {
++func sendTCP(conn net.Conn, b []byte) ([]byte, error) {
+ 	defer func() {
+ 		_ = conn.Close()
+ 	}()
+--- a/third_party/nuclei/pkg/js/libs/rsync/rsync.go
++++ b/third_party/nuclei/pkg/js/libs/rsync/rsync.go
+@@ -145,10 +145,15 @@
+ 	// Create a logger that writes to our buffer
+ 	logger := slog.New(logHandler)
+ 
+-	sr, err := rsynclib.ListModules(address,
++	native, destination, closeNative, err := fastDialer.Fastdialer.NativeForAddress(context.Background(), address)
++	if err != nil {
++		return RsyncListResponse{}, err
++	}
++	defer closeNative()
++	sr, err := rsynclib.ListModules(destination,
+ 		rsynclib.WithClientAuth(username, password),
+ 		rsynclib.WithLogger(logger),
+-		rsynclib.WithFastDialer(fastDialer.Fastdialer),
++		rsynclib.WithFastDialer(native),
+ 	)
+ 	if err != nil {
+ 		return RsyncListResponse{}, fmt.Errorf("connect failed: %v", err)
+@@ -185,10 +190,15 @@
+ 	// Create a logger that writes to our buffer
+ 	logger := slog.New(logHandler)
+ 
+-	sr, err := rsynclib.SocketClient(nil, address, module, ".",
++	native, destination, closeNative, err := fastDialer.Fastdialer.NativeForAddress(context.Background(), address)
++	if err != nil {
++		return RsyncListResponse{}, err
++	}
++	defer closeNative()
++	sr, err := rsynclib.SocketClient(nil, destination, module, ".",
+ 		rsynclib.WithClientAuth(username, password),
+ 		rsynclib.WithLogger(logger),
+-		rsynclib.WithFastDialer(fastDialer.Fastdialer),
++		rsynclib.WithFastDialer(native),
+ 	)
+ 	if err != nil {
+ 		return RsyncListResponse{}, fmt.Errorf("connect failed: %v", err)
+--- a/third_party/nuclei/pkg/js/libs/ssh/ssh.go
++++ b/third_party/nuclei/pkg/js/libs/ssh/ssh.go
+@@ -63,6 +63,7 @@
+ 		User:        username,
+ 		Password:    password,
+ 		ExecutionId: executionId,
++		ctx:         ctx,
+ 	})
+ 	if err != nil {
+ 		return false, err
+@@ -91,6 +92,7 @@
+ 		User:        username,
+ 		PrivateKey:  key,
+ 		ExecutionId: executionId,
++		ctx:         ctx,
+ 	})
+ 
+ 	if err != nil {
+@@ -120,6 +122,7 @@
+ 		Host:        host,
+ 		Port:        port,
+ 		ExecutionId: executionId,
++		ctx:         ctx,
+ 	})
+ }
+ 
+@@ -175,6 +178,7 @@
+ 
+ // unexported functions
+ type connectOptions struct {
++	ctx         context.Context
+ 	Host        string
+ 	Port        int
+ 	User        string
+@@ -218,7 +222,7 @@
+ 		return nil
+ 	}
+ 	rhost := fmt.Sprintf("%s:%d", opts.Host, opts.Port)
+-	client, err := ssh.Dial("tcp", rhost, sshConfig)
++	client, err := dialSSH(opts, rhost, sshConfig)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -227,6 +231,45 @@
+ 	}()
+ 
+ 	return data, nil
++}
++
++func dialSSH(opts *connectOptions, address string, config *ssh.ClientConfig) (*ssh.Client, error) {
++	dialers := protocolstate.GetDialersWithId(opts.ExecutionId)
++	if dialers == nil {
++		return nil, fmt.Errorf("dialers not initialized for %s", opts.ExecutionId)
++	}
++	ctx := opts.ctx
++	if ctx == nil {
++		ctx = context.Background()
++	}
++	ctx, cancel := context.WithTimeout(ctx, opts.Timeout)
++	defer cancel()
++	conn, err := dialers.Fastdialer.Dial(ctx, "tcp", address)
++	if err != nil {
++		return nil, err
++	}
++	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
++	defer stop()
++	if deadline, ok := ctx.Deadline(); ok {
++		if err := conn.SetDeadline(deadline); err != nil {
++			_ = conn.Close()
++			return nil, err
++		}
++	}
++	session, channels, requests, err := ssh.NewClientConn(conn, address, config)
++	if err != nil {
++		_ = conn.Close()
++		return nil, err
++	}
++	if ctx.Err() != nil {
++		_ = conn.Close()
++		return nil, ctx.Err()
++	}
++	if err := conn.SetDeadline(time.Time{}); err != nil {
++		_ = session.Close()
++		return nil, err
++	}
++	return ssh.NewClient(session, channels, requests), nil
+ }
+ 
+ func connect(opts *connectOptions) (*ssh.Client, error) {
+@@ -271,7 +314,7 @@
+ 		conf.Auth = append(conf.Auth, ssh.PublicKeys(signer))
+ 	}
+ 
+-	client, err := ssh.Dial("tcp", fmt.Sprintf("%s:%d", opts.Host, opts.Port), conf)
++	client, err := dialSSH(opts, fmt.Sprintf("%s:%d", opts.Host, opts.Port), conf)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+--- a/third_party/nuclei/pkg/operators/common/dsl/dsl.go
++++ b/third_party/nuclei/pkg/operators/common/dsl/dsl.go
+@@ -2,15 +2,10 @@
+ 
+ import (
+ 	"fmt"
+-	"strings"
+-
+-	"github.com/miekg/dns"
+ 	"github.com/projectdiscovery/dsl"
+ 	"github.com/projectdiscovery/gologger"
+ 	"github.com/projectdiscovery/govaluate"
+-	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/dns/dnsclientpool"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+-	sliceutil "github.com/projectdiscovery/utils/slice"
+ 	stringsutil "github.com/projectdiscovery/utils/strings"
+ )
+ 
+@@ -25,80 +20,7 @@
+ 	_ = dsl.AddFunction(dsl.NewWithMultipleSignatures("resolve", []string{
+ 		"(host string) string",
+ 		"(format string) string",
+-	}, false, func(args ...interface{}) (interface{}, error) {
+-		argCount := len(args)
+-		if argCount == 0 || argCount > 2 {
+-			return nil, dsl.ErrInvalidDslFunction
+-		}
+-		format := "4"
+-		var dnsType uint16
+-		if len(args) > 1 {
+-			format = strings.ToLower(types.ToString(args[1]))
+-		}
+-
+-		switch format {
+-		case "4", "a":
+-			dnsType = dns.TypeA
+-		case "6", "aaaa":
+-			dnsType = dns.TypeAAAA
+-		case "cname":
+-			dnsType = dns.TypeCNAME
+-		case "ns":
+-			dnsType = dns.TypeNS
+-		case "txt":
+-			dnsType = dns.TypeTXT
+-		case "srv":
+-			dnsType = dns.TypeSRV
+-		case "ptr":
+-			dnsType = dns.TypePTR
+-		case "mx":
+-			dnsType = dns.TypeMX
+-		case "soa":
+-			dnsType = dns.TypeSOA
+-		case "caa":
+-			dnsType = dns.TypeCAA
+-		default:
+-			return nil, fmt.Errorf("invalid dns type")
+-		}
+-
+-		options := &types.Options{}
+-		err := dnsclientpool.Init(options)
+-		if err != nil {
+-			return nil, err
+-		}
+-		dnsClient, err := dnsclientpool.Get(options, &dnsclientpool.Configuration{})
+-		if err != nil {
+-			return nil, err
+-		}
+-
+-		// query
+-		rawResp, err := dnsClient.Query(types.ToString(args[0]), dnsType)
+-		if err != nil {
+-			return nil, err
+-		}
+-
+-		dnsValues := map[uint16][]string{
+-			dns.TypeA:     rawResp.A,
+-			dns.TypeAAAA:  rawResp.AAAA,
+-			dns.TypeCNAME: rawResp.CNAME,
+-			dns.TypeNS:    rawResp.NS,
+-			dns.TypeTXT:   rawResp.TXT,
+-			dns.TypeSRV:   rawResp.SRV,
+-			dns.TypePTR:   rawResp.PTR,
+-			dns.TypeMX:    rawResp.MX,
+-			dns.TypeCAA:   rawResp.CAA,
+-			dns.TypeSOA:   rawResp.GetSOARecords(),
+-		}
+-
+-		if values, ok := dnsValues[dnsType]; ok {
+-			firstFound, found := sliceutil.FirstNonZero(values)
+-			if found {
+-				return firstFound, nil
+-			}
+-		}
+-
+-		return "", fmt.Errorf("no records found")
+-	}))
++	}, false, resolveWithOptions(&types.Options{})))
+ 	_ = dsl.AddFunction(dsl.NewWithMultipleSignatures("getNetworkPort", []string{
+ 		"(Port string,defaultPort string) string)",
+ 		"(Port int,defaultPort int) int",
+--- /dev/null
++++ b/third_party/nuclei/pkg/operators/common/dsl/resolve.go
+@@ -0,0 +1,80 @@
++package dsl
++
++import (
++	"fmt"
++	"maps"
++	"strings"
++
++	"github.com/miekg/dns"
++	dslbase "github.com/projectdiscovery/dsl"
++	"github.com/projectdiscovery/govaluate"
++	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/dns/dnsclientpool"
++	"github.com/projectdiscovery/nuclei/v3/pkg/types"
++	sliceutil "github.com/projectdiscovery/utils/slice"
++)
++
++// ForOptions binds network helpers to trusted execution state, not template data.
++func ForOptions(options *types.Options) map[string]govaluate.ExpressionFunction {
++	if options == nil {
++		return HelperFunctions
++	}
++	functions := maps.Clone(HelperFunctions)
++	functions["resolve"] = resolveWithOptions(options)
++	return functions
++}
++
++func resolveWithOptions(options *types.Options) govaluate.ExpressionFunction {
++	return func(args ...interface{}) (interface{}, error) {
++		if len(args) == 0 || len(args) > 2 {
++			return nil, dslbase.ErrInvalidDslFunction
++		}
++		format := "4"
++		if len(args) > 1 {
++			format = strings.ToLower(types.ToString(args[1]))
++		}
++		typesByName := map[string]uint16{
++			"4": dns.TypeA, "a": dns.TypeA, "6": dns.TypeAAAA, "aaaa": dns.TypeAAAA,
++			"cname": dns.TypeCNAME, "ns": dns.TypeNS, "txt": dns.TypeTXT,
++			"srv": dns.TypeSRV, "ptr": dns.TypePTR, "mx": dns.TypeMX,
++			"soa": dns.TypeSOA, "caa": dns.TypeCAA,
++		}
++		dnsType, ok := typesByName[format]
++		if !ok {
++			return nil, fmt.Errorf("invalid dns type")
++		}
++		if options.ControlledContext != nil {
++			if err := options.ControlledContext.Err(); err != nil {
++				return nil, err
++			}
++		}
++		if options.ControlledDialContext == nil {
++			if err := dnsclientpool.Init(options); err != nil {
++				return nil, err
++			}
++		}
++		client, err := dnsclientpool.Get(options, &dnsclientpool.Configuration{})
++		if err != nil {
++			return nil, err
++		}
++		// Controlled clients are not pooled. Close interrupts pending I/O and
++		// releases their cancellation hooks after each expression evaluation.
++		if options.ControlledDialContext != nil {
++			defer client.Close()
++		}
++		response, err := client.Query(types.ToString(args[0]), dnsType)
++		if err != nil {
++			return nil, err
++		}
++		values := map[uint16][]string{
++			dns.TypeA: response.A, dns.TypeAAAA: response.AAAA,
++			dns.TypeCNAME: response.CNAME, dns.TypeNS: response.NS,
++			dns.TypeTXT: response.TXT, dns.TypeSRV: response.SRV,
++			dns.TypePTR: response.PTR, dns.TypeMX: response.MX,
++			dns.TypeCAA: response.CAA, dns.TypeSOA: response.GetSOARecords(),
++		}
++		if first, found := sliceutil.FirstNonZero(values[dnsType]); found {
++			return first, nil
++		}
++		return "", fmt.Errorf("no records found")
++	}
++}
+--- a/third_party/nuclei/pkg/operators/extractors/compile.go
++++ b/third_party/nuclei/pkg/operators/extractors/compile.go
+@@ -9,10 +9,14 @@
+ 	"github.com/projectdiscovery/govaluate"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/cache"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
++	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+ )
+ 
+ // CompileExtractors performs the initial setup operation on an extractor
+-func (e *Extractor) CompileExtractors() error {
++func (e *Extractor) CompileExtractors(options ...*types.Options) error {
++	if len(options) > 0 {
++		e.runtimeOptions = options[0]
++	}
+ 	// Set up the extractor type
+ 	computedType, err := toExtractorTypes(e.GetType().String())
+ 	if err != nil {
+@@ -54,15 +58,17 @@
+ 	}
+ 
+ 	for _, dslExp := range e.DSL {
+-		if cached, err := cache.DSL().GetIFPresent(dslExp); err == nil && cached != nil {
++		if cached, err := cache.DSL().GetIFPresent(dslExp); err == nil && cached != nil && e.runtimeOptions == nil {
+ 			e.dslCompiled = append(e.dslCompiled, cached)
+ 			continue
+ 		}
+-		compiled, err := govaluate.NewEvaluableExpressionWithFunctions(dslExp, dsl.HelperFunctions)
++		compiled, err := govaluate.NewEvaluableExpressionWithFunctions(dslExp, dsl.ForOptions(e.runtimeOptions))
+ 		if err != nil {
+ 			return &dsl.CompilationError{DslSignature: dslExp, WrappedError: err}
+ 		}
+-		_ = cache.DSL().Set(dslExp, compiled)
++		if e.runtimeOptions == nil {
++			_ = cache.DSL().Set(dslExp, compiled)
++		}
+ 		e.dslCompiled = append(e.dslCompiled, compiled)
+ 	}
+ 
+--- a/third_party/nuclei/pkg/operators/extractors/extractors.go
++++ b/third_party/nuclei/pkg/operators/extractors/extractors.go
+@@ -5,6 +5,7 @@
+ 
+ 	"github.com/itchyny/gojq"
+ 	"github.com/projectdiscovery/govaluate"
++	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+ )
+ 
+ // Extractor is used to extract part of response using a regex.
+@@ -90,8 +91,9 @@
+ 
+ 	// description: |
+ 	//   Extracts using DSL expressions.
+-	DSL         []string `yaml:"dsl,omitempty" json:"dsl,omitempty" jsonschema:"title=dsl expressions to extract,description=Optional attribute to extract from response dsl"`
+-	dslCompiled []*govaluate.EvaluableExpression
++	DSL            []string `yaml:"dsl,omitempty" json:"dsl,omitempty" jsonschema:"title=dsl expressions to extract,description=Optional attribute to extract from response dsl"`
++	dslCompiled    []*govaluate.EvaluableExpression
++	runtimeOptions *types.Options
+ 
+ 	// description: |
+ 	//   Part is the part of the request response to extract data from.
+--- a/third_party/nuclei/pkg/operators/matchers/compile.go
++++ b/third_party/nuclei/pkg/operators/matchers/compile.go
+@@ -9,10 +9,14 @@
+ 	"github.com/projectdiscovery/govaluate"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/cache"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
++	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+ )
+ 
+ // CompileMatchers performs the initial setup operation on a matcher
+-func (matcher *Matcher) CompileMatchers() error {
++func (matcher *Matcher) CompileMatchers(options ...*types.Options) error {
++	if len(options) > 0 {
++		matcher.runtimeOptions = options[0]
++	}
+ 	var ok bool
+ 
+ 	// Support hexadecimal encoding for matchers too.
+@@ -67,15 +71,18 @@
+ 
+ 	// Compile the dsl expressions (with shared cache)
+ 	for _, dslExpression := range matcher.DSL {
+-		if cached, err := cache.DSL().GetIFPresent(dslExpression); err == nil && cached != nil {
++		if cached, err := cache.DSL().GetIFPresent(dslExpression); err == nil && cached != nil && matcher.runtimeOptions == nil {
+ 			matcher.dslCompiled = append(matcher.dslCompiled, cached)
+ 			continue
+ 		}
+-		compiledExpression, err := govaluate.NewEvaluableExpressionWithFunctions(dslExpression, dsl.HelperFunctions)
++		compiledExpression, err := govaluate.NewEvaluableExpressionWithFunctions(dslExpression, dsl.ForOptions(matcher.runtimeOptions))
+ 		if err != nil {
+ 			return &dsl.CompilationError{DslSignature: dslExpression, WrappedError: err}
+ 		}
+-		_ = cache.DSL().Set(dslExpression, compiledExpression)
++		// Execution-bound closures must never enter the shared expression cache.
++		if matcher.runtimeOptions == nil {
++			_ = cache.DSL().Set(dslExpression, compiledExpression)
++		}
+ 		matcher.dslCompiled = append(matcher.dslCompiled, compiledExpression)
+ 	}
+ 
+--- a/third_party/nuclei/pkg/operators/matchers/dsl_string_markers.go
++++ b/third_party/nuclei/pkg/operators/matchers/dsl_string_markers.go
+@@ -8,6 +8,7 @@
+ 
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
++	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+ )
+ 
+ var dslStringMarkerRegex = regexp.MustCompile(`\{\{([^{}]+)\}\}`)
+@@ -32,7 +33,11 @@
+ 	quote byte
+ }
+ 
+-func resolveDSLStringMarkers(expression string, data map[string]interface{}) (string, error) {
++func resolveDSLStringMarkers(expression string, data map[string]interface{}, options ...*types.Options) (string, error) {
++	var runtimeOptions *types.Options
++	if len(options) > 0 {
++		runtimeOptions = options[0]
++	}
+ 	// Resolve only marker spans already present in the compiled DSL source.
+ 	// Values are escaped for the surrounding string literal before recompilation.
+ 	stringSpans := findStringLiteralSpans(expression)
+@@ -52,8 +57,9 @@
+ 	resolved := expression
+ 	for _, marker := range markers {
+ 		result, err := render.Render(render.Input{
+-			Text:   "{{" + marker.expr + "}}",
+-			Values: data,
++			Options: runtimeOptions,
++			Text:    "{{" + marker.expr + "}}",
++			Values:  data,
+ 		})
+ 		if err != nil {
+ 			return "", err
+--- a/third_party/nuclei/pkg/operators/matchers/match.go
++++ b/third_party/nuclei/pkg/operators/matchers/match.go
+@@ -65,7 +65,7 @@
+ 			data = make(map[string]interface{})
+ 		}
+ 
+-		result, err := render.Render(render.Input{Text: word, Values: data})
++		result, err := render.Render(render.Input{Text: word, Values: data, Options: matcher.runtimeOptions})
+ 		if err != nil {
+ 			gologger.Warning().Msgf("Error while evaluating word matcher: %q", word)
+ 			if matcher.condition == ANDCondition {
+@@ -200,12 +200,12 @@
+ 	// Iterate over all the expressions accepted as valid
+ 	for i, expression := range matcher.dslCompiled {
+ 		if varErr := expressions.ContainsUnresolvedVariables(expression.String()); varErr != nil {
+-			resolvedExpression, err := resolveDSLStringMarkers(expression.String(), data)
++			resolvedExpression, err := resolveDSLStringMarkers(expression.String(), data, matcher.runtimeOptions)
+ 			if err != nil {
+ 				logExpressionEvaluationFailure(matcher.Name, err)
+ 				return false
+ 			}
+-			expression, err = govaluate.NewEvaluableExpressionWithFunctions(resolvedExpression, dsl.HelperFunctions)
++			expression, err = govaluate.NewEvaluableExpressionWithFunctions(resolvedExpression, dsl.ForOptions(matcher.runtimeOptions))
+ 			if err != nil {
+ 				logExpressionEvaluationFailure(matcher.Name, err)
+ 				return false
+--- a/third_party/nuclei/pkg/operators/matchers/matchers.go
++++ b/third_party/nuclei/pkg/operators/matchers/matchers.go
+@@ -4,6 +4,7 @@
+ 	"regexp"
+ 
+ 	"github.com/projectdiscovery/govaluate"
++	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+ )
+ 
+ // Matcher is used to match a part in the output from a protocol.
+@@ -130,11 +131,12 @@
+ 	Internal bool `yaml:"internal,omitempty" json:"internal,omitempty" jsonschema:"title=hide matcher from output,description=hide matcher from output"`
+ 
+ 	// cached data for the compiled matcher
+-	condition     ConditionType // todo: this field should be the one used for overridden marshal ops
+-	matcherType   MatcherType
+-	binaryDecoded []string
+-	regexCompiled []*regexp.Regexp
+-	dslCompiled   []*govaluate.EvaluableExpression
++	condition      ConditionType // todo: this field should be the one used for overridden marshal ops
++	matcherType    MatcherType
++	binaryDecoded  []string
++	regexCompiled  []*regexp.Regexp
++	dslCompiled    []*govaluate.EvaluableExpression
++	runtimeOptions *types.Options
+ }
+ 
+ // ConditionType is the type of condition for matcher
+--- a/third_party/nuclei/pkg/operators/operators.go
++++ b/third_party/nuclei/pkg/operators/operators.go
+@@ -12,6 +12,7 @@
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/excludematchers"
++	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+ 	sliceutil "github.com/projectdiscovery/utils/slice"
+ )
+ 
+@@ -45,7 +46,7 @@
+ }
+ 
+ // Compile compiles the operators as well as their corresponding matchers and extractors
+-func (operators *Operators) Compile() error {
++func (operators *Operators) Compile(options ...*types.Options) error {
+ 	if operators.MatchersCondition != "" {
+ 		operators.matchersCondition = matchers.ConditionTypes[operators.MatchersCondition]
+ 	} else {
+@@ -53,12 +54,12 @@
+ 	}
+ 
+ 	for _, matcher := range operators.Matchers {
+-		if err := matcher.CompileMatchers(); err != nil {
++		if err := matcher.CompileMatchers(options...); err != nil {
+ 			return errors.Wrap(err, "could not compile matcher")
+ 		}
+ 	}
+ 	for _, extractor := range operators.Extractors {
+-		if err := extractor.CompileExtractors(); err != nil {
++		if err := extractor.CompileExtractors(options...); err != nil {
+ 			return errors.Wrap(err, "could not compile extractor")
+ 		}
+ 	}
+--- a/third_party/nuclei/pkg/protocols/code/code.go
++++ b/third_party/nuclei/pkg/protocols/code/code.go
+@@ -137,7 +137,7 @@
+ 		compiled := &request.Operators
+ 		compiled.ExcludeMatchers = options.ExcludeMatchers
+ 		compiled.TemplateID = options.TemplateID
+-		if err := compiled.Compile(); err != nil {
++		if err := compiled.Compile(options.Options); err != nil {
+ 			return errkit.Wrap(err, "could not compile operators")
+ 		}
+ 		for _, matcher := range compiled.Matchers {
+--- /dev/null
++++ b/third_party/nuclei/pkg/protocols/common/controlled/dialer.go
+@@ -0,0 +1,114 @@
++// Package controlled adapts SDK transports without changing upstream modules.
++package controlled
++
++import (
++	"context"
++	"crypto/tls"
++	"errors"
++	"net"
++	"sync"
++
++	"github.com/projectdiscovery/fastdialer/fastdialer"
++	"github.com/projectdiscovery/fastdialer/fastdialer/ja3/impersonate"
++	"github.com/projectdiscovery/retryabledns"
++)
++
++// DialContextFunc receives the original hostname before any DNS lookup.
++type DialContextFunc func(context.Context, string, string) (net.Conn, error)
++
++// Dialer keeps the upstream dialer private so callers cannot bypass the hook.
++type Dialer struct {
++	base    *fastdialer.Dialer
++	dial    DialContextFunc
++	history sync.Map
++}
++
++func Wrap(base *fastdialer.Dialer, dial DialContextFunc) *Dialer {
++	return &Dialer{base: base, dial: dial}
++}
++func (d *Dialer) Controlled() bool { return d.dial != nil }
++func (d *Dialer) Close()           { d.base.Close() }
++func (d *Dialer) Dial(ctx context.Context, network, address string) (net.Conn, error) {
++	if d.dial == nil {
++		return d.base.Dial(ctx, network, address)
++	}
++	conn, err := d.dial(ctx, network, address)
++	if err == nil {
++		host, _, _ := net.SplitHostPort(address)
++		peer, _, _ := net.SplitHostPort(conn.RemoteAddr().String())
++		// Relay peer addresses are not necessarily target IPs; only cache literals.
++		if net.ParseIP(host) != nil {
++			d.history.Store(host, host)
++		} else if net.ParseIP(peer) != nil && !net.ParseIP(peer).IsLoopback() {
++			d.history.Store(host, peer)
++		}
++	}
++	return conn, err
++}
++func (d *Dialer) DialTLS(ctx context.Context, network, address string) (net.Conn, error) {
++	if d.dial == nil {
++		return d.base.DialTLS(ctx, network, address)
++	}
++	return d.DialTLSWithConfig(ctx, network, address, &tls.Config{InsecureSkipVerify: true})
++}
++func (d *Dialer) DialTLSWithConfig(ctx context.Context, network, address string, config *tls.Config) (net.Conn, error) {
++	if d.dial == nil {
++		return d.base.DialTLSWithConfig(ctx, network, address, config)
++	}
++	if config == nil {
++		config = &tls.Config{}
++	}
++	cfg := config.Clone()
++	if cfg.ServerName == "" {
++		cfg.ServerName, _, _ = net.SplitHostPort(address)
++	}
++	conn, err := d.Dial(ctx, network, address)
++	if err != nil {
++		return nil, err
++	}
++	secure := tls.Client(conn, cfg)
++	if err := secure.HandshakeContext(ctx); err != nil {
++		_ = conn.Close()
++		return nil, err
++	}
++	return secure, nil
++}
++func (d *Dialer) DialTLSWithConfigImpersonate(ctx context.Context, network, address string, config *tls.Config, strategy impersonate.Strategy, identity *impersonate.Identity) (net.Conn, error) {
++	if d.dial == nil {
++		return d.base.DialTLSWithConfigImpersonate(ctx, network, address, config, strategy, identity)
++	}
++	return d.DialTLSWithConfig(ctx, network, address, config)
++}
++func (d *Dialer) GetDialedIP(host string) string {
++	if d.dial == nil {
++		return d.base.GetDialedIP(host)
++	}
++	if value, ok := d.history.Load(host); ok {
++		return value.(string)
++	}
++	return ""
++}
++func (d *Dialer) GetDNSData(host string) (*retryabledns.DNSData, error) {
++	if d.dial == nil {
++		return d.base.GetDNSData(host)
++	}
++	data := &retryabledns.DNSData{}
++	ip := net.ParseIP(host)
++	if ip == nil {
++		return nil, errors.New("controlled transport resolves hostnames only at the authorization gateway")
++	}
++	if ip.To4() != nil {
++		data.A = []string{ip.String()}
++	} else {
++		data.AAAA = []string{ip.String()}
++	}
++	return data, nil
++}
++
++// Native is only available for standalone SDK consumers.
++func (d *Dialer) Native() *fastdialer.Dialer {
++	if d.dial != nil {
++		return nil
++	}
++	return d.base
++}
+--- /dev/null
++++ b/third_party/nuclei/pkg/protocols/common/controlled/native.go
+@@ -0,0 +1,50 @@
++package controlled
++
++import (
++	"context"
++	"net"
++	"time"
++
++	"github.com/projectdiscovery/fastdialer/fastdialer"
++	"golang.org/x/net/proxy"
++)
++
++// NativeForAddress adapts libraries that require a concrete upstream dialer.
++// The library resolves a numeric placeholder; the proxy adapter always sends
++// the original hostname to the authorization callback, never to local DNS.
++func (d *Dialer) NativeForAddress(ctx context.Context, address string) (*fastdialer.Dialer, string, func(), error) {
++	if !d.Controlled() {
++		return d.base, address, func() {}, nil
++	}
++	adapter := fixedTargetDialer{ctx: ctx, dial: d.dial, address: address}
++	var transport proxy.Dialer = adapter
++	opts := fastdialer.DefaultOptions
++	opts.ProxyDialer = &transport
++	opts.ResolversFile = false
++	opts.EnableFallback = false
++	opts.WithDialerHistory = false
++	opts.WithTLSData = false
++	dialer, err := fastdialer.NewDialer(opts)
++	if err != nil {
++		return nil, "", nil, err
++	}
++	return dialer, "127.0.0.1:1", dialer.Close, nil
++}
++
++type fixedTargetDialer struct {
++	ctx     context.Context
++	dial    DialContextFunc
++	address string
++}
++
++func (d fixedTargetDialer) Dial(network, address string) (net.Conn, error) {
++	ctx, cancel := context.WithTimeout(d.ctx, 10*time.Second)
++	defer cancel()
++	return d.DialContext(ctx, network, address)
++}
++func (d fixedTargetDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
++	if err := d.ctx.Err(); err != nil {
++		return nil, err
++	}
++	return d.dial(ctx, network, d.address)
++}
+--- /dev/null
++++ b/third_party/nuclei/pkg/protocols/common/controlled/rawhttp.go
+@@ -0,0 +1,46 @@
++package controlled
++
++import (
++	"errors"
++	"io"
++	"net"
++	"net/http"
++	"net/url"
++
++	"github.com/projectdiscovery/rawhttp"
++)
++
++// RawHTTPClient pins the trusted local proxy even when a template supplies
++// per-request raw HTTP options with an empty or different proxy.
++type RawHTTPClient struct {
++	Options    *rawhttp.Options
++	client     *rawhttp.Client
++	controlled bool
++	proxy      string
++}
++
++func NewRawHTTPClient(options *rawhttp.Options, controlled bool) *RawHTTPClient {
++	publicOptions := *options
++	return &RawHTTPClient{Options: &publicOptions, client: rawhttp.NewClient(options), controlled: controlled, proxy: options.Proxy}
++}
++func (c *RawHTTPClient) Close() { c.client.Close() }
++func (c *RawHTTPClient) DoRawWithOptions(method, address, path string, headers map[string][]string, body io.Reader, options *rawhttp.Options) (*http.Response, error) {
++	if !c.controlled {
++		return c.client.DoRawWithOptions(method, address, path, headers, body, options)
++	}
++	proxy, err := url.Parse(c.proxy)
++	if err != nil || proxy.Scheme != "http" || proxy.User != nil {
++		return nil, errors.New("controlled raw HTTP requires the trusted loopback HTTP proxy")
++	}
++	ip := net.ParseIP(proxy.Hostname())
++	if ip == nil || !ip.IsLoopback() || proxy.Port() == "" {
++		return nil, errors.New("controlled raw HTTP requires a numeric loopback proxy")
++	}
++	opts := *c.client.Options
++	if options != nil {
++		opts = *options
++	}
++	opts.Proxy = c.proxy
++	opts.FastDialer = c.client.Options.FastDialer
++	return c.client.DoRawWithOptions(method, address, path, headers, body, &opts)
++}
+--- a/third_party/nuclei/pkg/protocols/common/expressions/expressions.go
++++ b/third_party/nuclei/pkg/protocols/common/expressions/expressions.go
+@@ -43,7 +43,16 @@
+ 	return []byte(finalData), err
+ }
+ 
++// EvaluateWithOptions binds network helpers without exposing execution state in values.
++func EvaluateWithOptions(data string, base map[string]interface{}, options *types.Options) (string, error) {
++	return evaluateWithFunctions(data, base, dsl.ForOptions(options))
++}
++
+ func evaluate(data string, base map[string]interface{}) (string, error) {
++	return evaluateWithFunctions(data, base, dsl.HelperFunctions)
++}
++
++func evaluateWithFunctions(data string, base map[string]interface{}, functions map[string]govaluate.ExpressionFunction) (string, error) {
+ 	expressions := FindExpressions(data, marker.ParenthesisOpen, marker.ParenthesisClose, base)
+ 
+ 	// replace simple placeholders (key => value) MarkerOpen + key + MarkerClose and General + key + General to value
+@@ -61,7 +70,7 @@
+ 		expression = replaceStringPlaceholders(expression, base)
+ 
+ 		// turns expressions (either helper functions+base values or base values)
+-		compiled, err := govaluate.NewEvaluableExpressionWithFunctions(expression, dsl.HelperFunctions)
++		compiled, err := govaluate.NewEvaluableExpressionWithFunctions(expression, functions)
+ 		if err != nil {
+ 			return data, fmt.Errorf("failed to compile expression %q: %w", originalExpression, err)
+ 		}
+--- a/third_party/nuclei/pkg/protocols/common/protocolinit/init.go
++++ b/third_party/nuclei/pkg/protocols/common/protocolinit/init.go
+@@ -36,4 +36,5 @@
+ 
+ func Close(executionId string) {
+ 	protocolstate.Close(executionId)
++	dnsclientpool.Close(executionId)
+ }
+--- a/third_party/nuclei/pkg/protocols/common/protocolstate/dialers.go
++++ b/third_party/nuclei/pkg/protocols/common/protocolstate/dialers.go
+@@ -3,15 +3,14 @@
+ import (
+ 	"sync"
+ 
+-	"github.com/projectdiscovery/fastdialer/fastdialer"
+ 	"github.com/projectdiscovery/networkpolicy"
+-	"github.com/projectdiscovery/rawhttp"
++	fastdialer "github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/controlled"
+ 	"github.com/projectdiscovery/retryablehttp-go"
+ )
+ 
+ type Dialers struct {
+ 	Fastdialer                 *fastdialer.Dialer
+-	RawHTTPClient              *rawhttp.Client
++	RawHTTPClient              *fastdialer.RawHTTPClient
+ 	DefaultHTTPClient          *retryablehttp.Client
+ 	HTTPClientPool             *HTTPPool
+ 	PerHostRateLimitPool       any // *httpclientpool.PerHostRateLimitPool
+--- a/third_party/nuclei/pkg/protocols/common/protocolstate/state.go
++++ b/third_party/nuclei/pkg/protocols/common/protocolstate/state.go
+@@ -15,6 +15,7 @@
+ 	"github.com/projectdiscovery/fastdialer/fastdialer"
+ 	"github.com/projectdiscovery/mapcidr/asn"
+ 	"github.com/projectdiscovery/networkpolicy"
++	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/controlled"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/expand"
+ 	mapsutil "github.com/projectdiscovery/utils/maps"
+@@ -213,7 +214,7 @@
+ 	httpClientPool := NewHTTPPool(90*time.Second, 30*time.Second)
+ 
+ 	dialersInstance := &Dialers{
+-		Fastdialer:                 dialer,
++		Fastdialer:                 controlled.Wrap(dialer, options.ControlledDialContext),
+ 		NetworkPolicy:              networkPolicy,
+ 		HTTPClientPool:             httpClientPool,
+ 		LocalFileAccessAllowed:     options.AllowLocalFileAccess,
+--- a/third_party/nuclei/pkg/protocols/common/render/render.go
++++ b/third_party/nuclei/pkg/protocols/common/render/render.go
+@@ -7,6 +7,7 @@
+ 
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
++	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+ )
+ 
+ // Values contains render values. Values are inserted as data; they are not
+@@ -21,6 +22,7 @@
+ // Input describes a render operation. Text is template text, Values are data,
+ // and Interactsh is optional source-level marker handling.
+ type Input struct {
++	Options      *types.Options
+ 	Text         string
+ 	Values       Values
+ 	Interactsh   URLSource
+@@ -37,8 +39,9 @@
+ // MapInput describes a map render operation. Source values are template text.
+ // Data values are terminal data that override Source and are not rendered.
+ type MapInput struct {
+-	Source Values
+-	Data   Values
++	Options *types.Options
++	Source  Values
++	Data    Values
+ 	// Values is the evaluation context used while rendering Source.
+ 	Values Values
+ 	// Interactsh and InteractURLs carry source-level Interactsh allocations.
+@@ -65,7 +68,7 @@
+ 		return prepared, err
+ 	}
+ 
+-	result, err := expressions.Evaluate(prepared.Text, input.Values)
++	result, err := expressions.EvaluateWithOptions(prepared.Text, input.Values, input.Options)
+ 	if err != nil {
+ 		return prepared, err
+ 	}
+@@ -89,6 +92,7 @@
+ 		}
+ 
+ 		result, err := Render(Input{
++			Options:      input.Options,
+ 			Text:         fmt.Sprint(value),
+ 			Values:       input.Values,
+ 			Interactsh:   input.Interactsh,
+--- a/third_party/nuclei/pkg/protocols/common/variables/scope.go
++++ b/third_party/nuclei/pkg/protocols/common/variables/scope.go
+@@ -1,4 +1,6 @@
+ package variables
++
++import "github.com/projectdiscovery/nuclei/v3/pkg/types"
+ 
+ // Scope contains values used while evaluating template variables.
+ //
+@@ -6,7 +8,8 @@
+ // or protocol context. Template values are produced from the template variables
+ // section and may be re-rendered when later data becomes available.
+ type Scope struct {
+-	values map[string]scopeValue
++	values  map[string]scopeValue
++	options *types.Options
+ }
+ 
+ type scopeValueKind uint8
+@@ -24,6 +27,12 @@
+ // NewScope creates an empty variable evaluation scope.
+ func NewScope() *Scope {
+ 	return &Scope{values: make(map[string]scopeValue)}
++}
++
++// WithOptions binds trusted execution state separately from template values.
++func (s *Scope) WithOptions(options *types.Options) *Scope {
++	s.options = options
++	return s
+ }
+ 
+ // AddData adds terminal data values to the scope.
+@@ -95,7 +104,7 @@
+ 		return NewScope()
+ 	}
+ 
+-	clone := NewScope()
++	clone := NewScope().WithOptions(s.options)
+ 	for key, value := range s.values {
+ 		clone.values[key] = value
+ 	}
+--- a/third_party/nuclei/pkg/protocols/common/variables/variables.go
++++ b/third_party/nuclei/pkg/protocols/common/variables/variables.go
+@@ -106,7 +106,7 @@
+ 		}
+ 
+ 		valueString := types.ToString(value)
+-		evaluated := evaluateVariableValueWithMap(valueString, combined.Values())
++		evaluated := evaluateVariableValueWithOptions(valueString, combined.Values(), combined.options)
+ 		result[key] = evaluated
+ 		templateValues[key] = evaluated
+ 		combined.AddTemplateValue(key, evaluated)
+@@ -159,7 +159,7 @@
+ 		}
+ 
+ 		valueString := types.ToString(value)
+-		evaluated, gotURLs := renderVariableValueWithInteractsh(valueString, combined.Values(), interact, interactURLs)
++		evaluated, gotURLs := renderVariableValueWithOptions(valueString, combined.Values(), interact, interactURLs, combined.options)
+ 		result[key] = evaluated
+ 		templateValues[key] = evaluated
+ 		combined.AddTemplateValue(key, evaluated)
+@@ -188,9 +188,14 @@
+ 
+ // evaluateVariableValueWithMap evaluates an expression with a pre-merged map.
+ func evaluateVariableValueWithMap(expression string, combinedMap map[string]interface{}) string {
++	return evaluateVariableValueWithOptions(expression, combinedMap, nil)
++}
++
++func evaluateVariableValueWithOptions(expression string, combinedMap map[string]interface{}, options *types.Options) string {
+ 	result, err := render.Render(render.Input{
+-		Text:   expression,
+-		Values: combinedMap,
++		Options: options,
++		Text:    expression,
++		Values:  combinedMap,
+ 	})
+ 	if err != nil {
+ 		return expression
+@@ -200,7 +205,12 @@
+ }
+ 
+ func renderVariableValueWithInteractsh(expression string, combinedMap map[string]interface{}, interact render.URLSource, interactURLs []string) (string, []string) {
++	return renderVariableValueWithOptions(expression, combinedMap, interact, interactURLs, nil)
++}
++
++func renderVariableValueWithOptions(expression string, combinedMap map[string]interface{}, interact render.URLSource, interactURLs []string, options *types.Options) (string, []string) {
+ 	result, err := render.Render(render.Input{
++		Options:      options,
+ 		Text:         expression,
+ 		Values:       combinedMap,
+ 		Interactsh:   interact,
+--- a/third_party/nuclei/pkg/protocols/dns/dns.go
++++ b/third_party/nuclei/pkg/protocols/dns/dns.go
+@@ -156,7 +156,7 @@
+ 		compiled := &request.Operators
+ 		compiled.ExcludeMatchers = options.ExcludeMatchers
+ 		compiled.TemplateID = options.TemplateID
+-		if err := compiled.Compile(); err != nil {
++		if err := compiled.Compile(options.Options); err != nil {
+ 			return errors.Wrap(err, "could not compile operators")
+ 		}
+ 		request.CompiledOperators = compiled
+@@ -224,7 +224,7 @@
+ 					// Defer resolution to the per-request runtime path.
+ 					continue
+ 				}
+-				result, err := render.Render(render.Input{Text: resolver, Values: metadata})
++				result, err := render.Render(render.Input{Text: resolver, Values: metadata, Options: options.Options})
+ 				if err != nil {
+ 					return nil, errors.Wrap(err, "could not resolve resolvers expressions")
+ 				}
+--- a/third_party/nuclei/pkg/protocols/dns/dnsclientpool/clientpool.go
++++ b/third_party/nuclei/pkg/protocols/dns/dnsclientpool/clientpool.go
+@@ -4,6 +4,7 @@
+ 	"strconv"
+ 	"strings"
+ 	"sync"
++	"time"
+ 
+ 	"github.com/pkg/errors"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+@@ -14,8 +15,9 @@
+ var (
+ 	clientPool *mapsutil.SyncLockMap[string, *retryabledns.Client]
+ 
+-	normalClient *retryabledns.Client
+-	m            sync.Mutex
++	normalClient         *retryabledns.Client
++	m                    sync.Mutex
++	controlledExecutions = make(map[string]struct{})
+ )
+ 
+ // defaultResolvers contains the list of resolvers known to be trusted.
+@@ -30,6 +32,10 @@
+ func Init(options *types.Options) error {
+ 	m.Lock()
+ 	defer m.Unlock()
++
++	if options.ControlledDialContext != nil {
++		controlledExecutions[options.ExecutionId] = struct{}{}
++	}
+ 
+ 	// Don't create clients if already created in the past.
+ 	if normalClient != nil {
+@@ -47,6 +53,19 @@
+ 		return errors.Wrap(err, "could not create dns client")
+ 	}
+ 	return nil
++}
++
++// Close releases the execution binding; other engines retain their own bindings.
++func Close(executionID string) {
++	m.Lock()
++	defer m.Unlock()
++	delete(controlledExecutions, executionID)
++}
++
++func requireExecutionTransport() bool {
++	m.Lock()
++	defer m.Unlock()
++	return len(controlledExecutions) > 0
+ }
+ 
+ func getNormalClient() *retryabledns.Client {
+@@ -80,6 +99,28 @@
+ 
+ // Get creates or gets a client for the protocol based on custom configuration
+ func Get(options *types.Options, configuration *Configuration) (*retryabledns.Client, error) {
++	// Controlled clients are per execution, never reused from the global pool.
++	if options.ControlledDialContext != nil {
++		resolvers := defaultResolvers
++		if len(options.InternalResolversList) > 0 {
++			resolvers = options.InternalResolversList
++		} else if len(configuration.Resolvers) > 0 {
++			resolvers = configuration.Resolvers
++		}
++		retries := configuration.Retries
++		if retries < 1 {
++			retries = 1
++		}
++		return retryabledns.NewWithOptions(retryabledns.Options{
++			BaseResolvers: resolvers, MaxRetries: retries,
++			Timeout:     time.Duration(options.Timeout) * time.Second,
++			DialContext: options.ControlledDialContext,
++			Context:     options.ControlledContext,
++		})
++	}
++	if requireExecutionTransport() {
++		return nil, errors.New("DNS resolution requires an execution-bound transport")
++	}
+ 	if (configuration.Retries <= 1) && len(configuration.Resolvers) == 0 {
+ 		return getNormalClient(), nil
+ 	}
+--- a/third_party/nuclei/pkg/protocols/file/file.go
++++ b/third_party/nuclei/pkg/protocols/file/file.go
+@@ -142,7 +142,7 @@
+ 	compiled := &request.Operators
+ 	compiled.ExcludeMatchers = options.ExcludeMatchers
+ 	compiled.TemplateID = options.TemplateID
+-	if err := compiled.Compile(); err != nil {
++	if err := compiled.Compile(options.Options); err != nil {
+ 		return errors.Wrap(err, "could not compile operators")
+ 	}
+ 	request.CompiledOperators = compiled
+--- a/third_party/nuclei/pkg/protocols/headless/engine/engine.go
++++ b/third_party/nuclei/pkg/protocols/headless/engine/engine.go
+@@ -25,6 +25,7 @@
+ 	engine         *rod.Browser
+ 	options        *types.Options
+ 	launcher       *launcher.Launcher
++	stopPipe       func()
+ 
+ 	// use getHTTPClient to get the http client
+ 	httpClient     *http.Client
+@@ -33,8 +34,25 @@
+ 
+ // New creates a new nuclei headless browser module
+ func New(options *types.Options) (*Browser, error) {
++	controlled := options.ControlledDialContext != nil
++	if controlled && options.CDPEndpoint != "" {
++		return nil, errors.New("external CDP is not permitted for controlled headless")
++	}
+ 	var launcherURL, dataStore string
++	var browser *rod.Browser
++	var stopPipe func()
+ 	var err error
++	success := false
++	defer func() {
++		if !success {
++			if stopPipe != nil {
++				stopPipe()
++			}
++			if dataStore != "" {
++				_ = os.RemoveAll(dataStore)
++			}
++		}
++	}()
+ 
+ 	chromeLauncher := launcher.New()
+ 
+@@ -69,7 +87,7 @@
+ 
+ 		// if musl is used, most likely we are on alpine linux which is not supported by go-rod, so we fallback to default chrome
+ 		useMusl, _ := fileutil.UseMusl(executablePath)
+-		if options.UseInstalledChrome || useMusl {
++		if options.UseInstalledChrome || useMusl || controlled {
+ 			if chromePath, hasChrome := launcher.LookPath(); hasChrome {
+ 				chromeLauncher.Bin(chromePath)
+ 			} else {
+@@ -90,7 +108,13 @@
+ 			chromeLauncher.Set(flags.Flag(k), v)
+ 		}
+ 
+-		launcherURL, err = chromeLauncher.Launch()
++		if controlled {
++			// Chromium otherwise bypasses the configured proxy for loopback targets.
++			chromeLauncher.Set("proxy-bypass-list", "<-loopback>")
++			browser, stopPipe, err = launchPipeBrowser(options.ControlledContext, chromeLauncher)
++		} else {
++			launcherURL, err = chromeLauncher.Launch()
++		}
+ 		if err != nil {
+ 			return nil, err
+ 		}
+@@ -98,9 +122,11 @@
+ 		launcherURL = options.CDPEndpoint
+ 	}
+ 
+-	browser := rod.New().ControlURL(launcherURL)
+-	if browserErr := browser.Connect(); browserErr != nil {
+-		return nil, browserErr
++	if browser == nil {
++		browser = rod.New().ControlURL(launcherURL)
++		if browserErr := browser.Connect(); browserErr != nil {
++			return nil, browserErr
++		}
+ 	}
+ 	defaultHeaders := make(map[string]string)
+ 	customAgent := ""
+@@ -129,7 +155,9 @@
+ 		options:        options,
+ 		httpClientOnce: &sync.Once{},
+ 		launcher:       chromeLauncher,
+-	}
++		stopPipe:       stopPipe,
++	}
++	success = true
+ 	return engine, nil
+ }
+ 
+@@ -190,7 +218,11 @@
+ 		return
+ 	}
+ 
+-	_ = b.engine.Close()
+-	b.launcher.Kill()
++	if b.stopPipe != nil {
++		b.stopPipe()
++	} else {
++		_ = b.engine.Close()
++		b.launcher.Kill()
++	}
+ 	_ = os.RemoveAll(b.tempDir)
+ }
+--- a/third_party/nuclei/pkg/protocols/headless/engine/page_actions.go
++++ b/third_party/nuclei/pkg/protocols/headless/engine/page_actions.go
+@@ -1045,11 +1045,15 @@
+ 		return "", errkit.Wrapf(err, "argument %q, value: %q", arg, argValue)
+ 	}
+ 
+-	result, err := render.Render(render.Input{
++	renderInput := render.Input{
+ 		Text:         argValue,
+ 		Values:       p.variables,
+ 		InteractURLs: prepared.InteractURLs,
+-	})
++	}
++	if p.options != nil {
++		renderInput.Options = p.options.Options
++	}
++	result, err := render.Render(renderInput)
+ 	if err != nil {
+ 		return "", fmt.Errorf("could not get value for argument %q: %s", arg, err)
+ 	}
+--- /dev/null
++++ b/third_party/nuclei/pkg/protocols/headless/engine/pipe.go
+@@ -0,0 +1,48 @@
++package engine
++
++import (
++	"bufio"
++	"bytes"
++	"fmt"
++	"io"
++)
++
++// pipeCDP uses Chromium's null-delimited JSON transport, without a TCP listener.
++type pipeCDP struct {
++	reader *bufio.Reader
++	writer io.Writer
++}
++
++func (p *pipeCDP) Send(message []byte) error {
++	if bytes.IndexByte(message, 0) >= 0 {
++		return fmt.Errorf("CDP message contains a pipe delimiter")
++	}
++	frame := append(append(make([]byte, 0, len(message)+1), message...), 0)
++	n, err := p.writer.Write(frame)
++	if err == nil && n != len(frame) {
++		return io.ErrShortWrite
++	}
++	return err
++}
++
++func (p *pipeCDP) Read() ([]byte, error) {
++	const maxMessage = 32 << 20
++	var message []byte
++	for {
++		part, err := p.reader.ReadSlice(0)
++		if len(message)+len(part) > maxMessage {
++			return nil, fmt.Errorf("CDP pipe message exceeds size limit")
++		}
++		message = append(message, part...)
++		if err == nil {
++			return message[:len(message)-1], nil
++		}
++		if err == bufio.ErrBufferFull {
++			continue
++		}
++		if err == io.EOF && len(message) != 0 {
++			return nil, io.ErrUnexpectedEOF
++		}
++		return nil, err
++	}
++}
+--- /dev/null
++++ b/third_party/nuclei/pkg/protocols/headless/engine/pipe_others.go
+@@ -0,0 +1,15 @@
++//go:build !windows
++
++package engine
++
++import (
++	"context"
++	"fmt"
++
++	"github.com/go-rod/rod"
++	"github.com/go-rod/rod/lib/launcher"
++)
++
++func launchPipeBrowser(context.Context, *launcher.Launcher) (*rod.Browser, func(), error) {
++	return nil, nil, fmt.Errorf("controlled browser isolation is currently supported only on Windows")
++}
+--- /dev/null
++++ b/third_party/nuclei/pkg/protocols/headless/engine/pipe_test.go
+@@ -0,0 +1,50 @@
++package engine
++
++import (
++	"bufio"
++	"bytes"
++	"context"
++	"errors"
++	"github.com/projectdiscovery/nuclei/v3/pkg/types"
++	"io"
++	"net"
++	"strings"
++	"testing"
++)
++
++func TestPipeCDPFraming(t *testing.T) {
++	var out bytes.Buffer
++	pipe := &pipeCDP{reader: bufio.NewReader(strings.NewReader("{\"id\":1}\x00{\"id\":2}\x00")), writer: &out}
++	for _, want := range []string{`{"id":1}`, `{"id":2}`} {
++		got, err := pipe.Read()
++		if err != nil || string(got) != want {
++			t.Fatalf("frame = %q, %v", got, err)
++		}
++	}
++	if err := pipe.Send([]byte(`{"id":3}`)); err != nil {
++		t.Fatal(err)
++	}
++	if out.String() != "{\"id\":3}\x00" {
++		t.Fatal(out.String())
++	}
++	if err := pipe.Send([]byte("invalid\x00frame")); err == nil {
++		t.Fatal("accepted embedded delimiter")
++	}
++}
++
++func TestControlledBrowserRejectsExternalCDP(t *testing.T) {
++	_, err := New(&types.Options{CDPEndpoint: "not-a-url", ControlledDialContext: func(context.Context, string, string) (net.Conn, error) {
++		t.Fatal("unexpected network call")
++		return nil, io.EOF
++	}})
++	if err == nil || !strings.Contains(err.Error(), "external CDP is not permitted") {
++		t.Fatalf("external CDP rejection = %v", err)
++	}
++}
++
++func TestPipeCDPRejectsTruncatedMessage(t *testing.T) {
++	pipe := &pipeCDP{reader: bufio.NewReader(strings.NewReader(`{"id":1}`)), writer: io.Discard}
++	if _, err := pipe.Read(); !errors.Is(err, io.ErrUnexpectedEOF) {
++		t.Fatalf("truncation = %v", err)
++	}
++}
+--- /dev/null
++++ b/third_party/nuclei/pkg/protocols/headless/engine/pipe_windows.go
+@@ -0,0 +1,85 @@
++package engine
++
++import (
++	"bufio"
++	"context"
++	"fmt"
++	"os"
++	"os/exec"
++	"sync"
++	"syscall"
++	"time"
++
++	"github.com/go-rod/rod"
++	"github.com/go-rod/rod/lib/cdp"
++	"github.com/go-rod/rod/lib/launcher"
++	"github.com/go-rod/rod/lib/launcher/flags"
++	"golang.org/x/sys/windows"
++)
++
++func launchPipeBrowser(ctx context.Context, launch *launcher.Launcher) (*rod.Browser, func(), error) {
++	if ctx == nil {
++		ctx = context.Background()
++	}
++	if err := ctx.Err(); err != nil {
++		return nil, nil, err
++	}
++	binary := launch.Get(flags.Bin)
++	if binary == "" {
++		return nil, nil, fmt.Errorf("controlled headless requires an installed browser")
++	}
++	input, writer, err := os.Pipe()
++	if err != nil {
++		return nil, nil, err
++	}
++	reader, output, err := os.Pipe()
++	if err != nil {
++		input.Close()
++		writer.Close()
++		return nil, nil, err
++	}
++	closePipes := func() { input.Close(); writer.Close(); reader.Close(); output.Close() }
++	for _, file := range []*os.File{input, output} {
++		if err := windows.SetHandleInformation(windows.Handle(file.Fd()), windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT); err != nil {
++			closePipes()
++			return nil, nil, err
++		}
++	}
++	launch.Delete(flags.RemoteDebuggingPort).
++		Set("remote-debugging-pipe").
++		Set("remote-debugging-io-pipes", fmt.Sprintf("%d,%d", input.Fd(), output.Fd()))
++	cmd := exec.CommandContext(ctx, binary, launch.FormatArgs()...)
++	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, AdditionalInheritedHandles: []syscall.Handle{syscall.Handle(input.Fd()), syscall.Handle(output.Fd())}}
++	if err := cmd.Start(); err != nil {
++		closePipes()
++		return nil, nil, err
++	}
++	input.Close()
++	output.Close()
++	browserContext, cancel := context.WithCancel(ctx)
++	var once sync.Once
++	stop := func() {
++		once.Do(func() {
++			cancel()
++			writer.Close()
++			reader.Close()
++			_ = cmd.Process.Kill()
++			_ = cmd.Wait()
++		})
++	}
++	// Rod's event pump retains the context used by Connect. Keep it alive for
++	// the browser lifetime; cancelling a temporary connection context drops
++	// Fetch events and leaves intercepted navigations permanently paused.
++	connectTimer := time.AfterFunc(30*time.Second, cancel)
++	browser := rod.New().Context(browserContext).Client(cdp.New().Start(&pipeCDP{reader: bufio.NewReader(reader), writer: writer}))
++	err = browser.Connect()
++	timerStopped := connectTimer.Stop()
++	if err == nil && !timerStopped {
++		err = context.DeadlineExceeded
++	}
++	if err != nil {
++		stop()
++		return nil, nil, fmt.Errorf("connect browser over inherited CDP pipes: %w", err)
++	}
++	return browser, stop, nil
++}
+--- /dev/null
++++ b/third_party/nuclei/pkg/protocols/headless/engine/proxy_windows_test.go
+@@ -0,0 +1,90 @@
++package engine
++
++import (
++	"context"
++	"errors"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/go-rod/rod/lib/launcher"
++	"github.com/go-rod/rod/lib/proto"
++	"github.com/projectdiscovery/nuclei/v3/pkg/types"
++)
++
++func TestControlledBrowserProxiesLoopback(t *testing.T) {
++	if _, ok := launcher.LookPath(); !ok {
++		t.Skip("installed Chromium required")
++	}
++	var directRequests, proxyRequests atomic.Int32
++	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		directRequests.Add(1)
++		_, _ = w.Write([]byte("bypassed-proxy"))
++	}))
++	defer target.Close()
++	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.URL.String() == target.URL+"/controlled-loopback" {
++			proxyRequests.Add(1)
++		}
++		_, _ = w.Write([]byte("via-trusted-proxy"))
++	}))
++	defer proxy.Close()
++	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
++	defer cancel()
++	options := types.DefaultOptions()
++	options.ControlledContext = ctx
++	options.ControlledDialContext = func(context.Context, string, string) (net.Conn, error) {
++		return nil, errors.New("unexpected non-HTTP dial")
++	}
++	options.AliveHttpProxy = proxy.URL
++	browser, err := New(options)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer browser.Close()
++	page, err := browser.engine.Context(ctx).Page(proto.TargetCreateTarget{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer func() { _ = page.Close() }()
++	if err := page.Navigate(target.URL + "/controlled-loopback"); err != nil {
++		t.Fatal(err)
++	}
++	if err := page.WaitLoad(); err != nil {
++		t.Fatal(err)
++	}
++	html, err := page.HTML()
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !strings.Contains(html, "via-trusted-proxy") || proxyRequests.Load() != 1 || directRequests.Load() != 0 {
++		t.Fatalf("controlled browser bypassed proxy: proxy=%d direct=%d html=%s", proxyRequests.Load(), directRequests.Load(), html)
++	}
++	t.Run("native_response_interception", func(t *testing.T) {
++		nativePage, err := browser.engine.Context(ctx).Page(proto.TargetCreateTarget{})
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer func() { _ = nativePage.Close() }()
++		p := &Page{page: nativePage, options: &Options{Options: options}, mutex: &sync.RWMutex{}}
++		hijack := NewHijack(nativePage)
++		hijack.SetPattern(&proto.FetchRequestPattern{URLPattern: "*", RequestStage: proto.FetchRequestStageResponse})
++		run := hijack.Start(p.routingRuleHandlerNative)
++		defer func() { _ = hijack.Stop() }()
++		go func() { _ = run() }()
++		if err := nativePage.Navigate(target.URL + "/controlled-loopback"); err != nil {
++			t.Fatal(err)
++		}
++		if err := nativePage.WaitLoad(); err != nil {
++			t.Fatal(err)
++		}
++		if !strings.Contains(p.DumpHistory(), "via-trusted-proxy") {
++			t.Fatal("native interceptor did not record the proxied response")
++		}
++	})
++}
+--- a/third_party/nuclei/pkg/protocols/headless/headless.go
++++ b/third_party/nuclei/pkg/protocols/headless/headless.go
+@@ -144,7 +144,7 @@
+ 		compiled := &request.Operators
+ 		compiled.ExcludeMatchers = options.ExcludeMatchers
+ 		compiled.TemplateID = options.TemplateID
+-		if err := compiled.Compile(); err != nil {
++		if err := compiled.Compile(options.Options); err != nil {
+ 			return errors.Wrap(err, "could not compile operators")
+ 		}
+ 		request.CompiledOperators = compiled
+--- a/third_party/nuclei/pkg/protocols/headless/request.go
++++ b/third_party/nuclei/pkg/protocols/headless/request.go
+@@ -92,6 +92,7 @@
+ 			}
+ 
+ 			renderedValue, err := render.RenderMap(render.MapInput{
++				Options:      request.options.Options,
+ 				Source:       value,
+ 				Data:         vars,
+ 				Values:       generators.MergeMaps(value, vars),
+--- a/third_party/nuclei/pkg/protocols/http/build_request.go
++++ b/third_party/nuclei/pkg/protocols/http/build_request.go
+@@ -605,6 +605,7 @@
+ 
+ func (r *requestGenerator) renderText(text string, values map[string]interface{}) (string, error) {
+ 	result, err := render.Render(render.Input{
++		Options:      r.options.Options,
+ 		Text:         text,
+ 		Values:       values,
+ 		Interactsh:   r.options.Interactsh,
+--- a/third_party/nuclei/pkg/protocols/http/http.go
++++ b/third_party/nuclei/pkg/protocols/http/http.go
+@@ -10,7 +10,6 @@
+ 	"github.com/invopop/jsonschema"
+ 	"github.com/pkg/errors"
+ 
+-	"github.com/projectdiscovery/fastdialer/fastdialer"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/analyzers"
+ 	_ "github.com/projectdiscovery/nuclei/v3/pkg/fuzz/analyzers/time"
+@@ -18,6 +17,7 @@
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
++	fastdialer "github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/controlled"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+@@ -25,7 +25,6 @@
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/network/networkclientpool"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/stats"
+-	"github.com/projectdiscovery/rawhttp"
+ 	fileutil "github.com/projectdiscovery/utils/file"
+ )
+ 
+@@ -142,7 +141,7 @@
+ 	totalRequests     int
+ 	customHeaders     map[string]string
+ 	generator         *generators.PayloadGenerator // optional, only enabled when using payloads
+-	rawhttpClient     *rawhttp.Client
++	rawhttpClient     *fastdialer.RawHTTPClient
+ 	dialer            *fastdialer.Dialer
+ 
+ 	// description: |
+@@ -429,7 +428,7 @@
+ 		compiled := &request.Operators
+ 		compiled.ExcludeMatchers = options.ExcludeMatchers
+ 		compiled.TemplateID = options.TemplateID
+-		if compileErr := compiled.Compile(); compileErr != nil {
++		if compileErr := compiled.Compile(options.Options); compileErr != nil {
+ 			return errors.Wrap(compileErr, "could not compile operators")
+ 		}
+ 		request.CompiledOperators = compiled
+--- a/third_party/nuclei/pkg/protocols/http/httpclientpool/clientpool.go
++++ b/third_party/nuclei/pkg/protocols/http/httpclientpool/clientpool.go
+@@ -21,6 +21,7 @@
+ 
+ 	"github.com/projectdiscovery/fastdialer/fastdialer/ja3/impersonate"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
++	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/controlled"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+@@ -251,7 +252,7 @@
+ }
+ 
+ // GetRawHTTP returns the rawhttp request client
+-func GetRawHTTP(options *protocols.ExecutorOptions) *rawhttp.Client {
++func GetRawHTTP(options *protocols.ExecutorOptions) *controlled.RawHTTPClient {
+ 	dialers := protocolstate.GetDialersWithId(options.Options.ExecutionId)
+ 	if dialers == nil {
+ 		panic("dialers not initialized for execution id: " + options.Options.ExecutionId)
+@@ -271,10 +272,10 @@
+ 	} else if options.Options.AliveSocksProxy != "" {
+ 		rawHttpOptionsCopy.Proxy = options.Options.AliveSocksProxy
+ 	} else if dialers.Fastdialer != nil {
+-		rawHttpOptionsCopy.FastDialer = dialers.Fastdialer
++		rawHttpOptionsCopy.FastDialer = dialers.Fastdialer.Native()
+ 	}
+ 	rawHttpOptionsCopy.Timeout = options.Options.GetTimeouts().HttpTimeout
+-	dialers.RawHTTPClient = rawhttp.NewClient(&rawHttpOptionsCopy)
++	dialers.RawHTTPClient = controlled.NewRawHTTPClient(&rawHttpOptionsCopy, dialers.Fastdialer.Controlled())
+ 	return dialers.RawHTTPClient
+ }
+ 
+--- a/third_party/nuclei/pkg/protocols/http/httpclientpool/options.go
++++ b/third_party/nuclei/pkg/protocols/http/httpclientpool/options.go
+@@ -33,7 +33,9 @@
+ }
+ 
+ // SendRawRequest sends a raw http request with the provided options and returns http response
+-func SendRawRequest(client *rawhttp.Client, opts *RawHttpRequestOpts) (*http.Response, error) {
++func SendRawRequest(client interface {
++	DoRawWithOptions(string, string, string, map[string][]string, io.Reader, *rawhttp.Options) (*http.Response, error)
++}, opts *RawHttpRequestOpts) (*http.Response, error) {
+ 	resp, err := client.DoRawWithOptions(opts.Method, opts.URL, opts.Path, opts.Headers, opts.Body, opts.Options)
+ 	if err != nil {
+ 		cause := err.Error()
+--- a/third_party/nuclei/pkg/protocols/javascript/js.go
++++ b/third_party/nuclei/pkg/protocols/javascript/js.go
+@@ -128,7 +128,7 @@
+ 				extractor.Part = "response"
+ 			}
+ 		}
+-		if err := compiled.Compile(); err != nil {
++		if err := compiled.Compile(options.Options); err != nil {
+ 			return errkit.Newf("could not compile operators got %v", err)
+ 		}
+ 		request.CompiledOperators = compiled
+@@ -465,6 +465,7 @@
+ 			}
+ 
+ 			renderedValue, err := render.RenderMap(render.MapInput{
++				Options:      request.options.Options,
+ 				Source:       value,
+ 				Data:         payloadValues,
+ 				Values:       generators.MergeMaps(value, payloadValues),
+@@ -559,6 +560,7 @@
+ 			}
+ 
+ 			renderedValue, err := render.RenderMap(render.MapInput{
++				Options:      request.options.Options,
+ 				Source:       value,
+ 				Data:         payloadValues,
+ 				Values:       generators.MergeMaps(value, payloadValues),
+@@ -809,6 +811,7 @@
+ 	for k, v := range request.Args {
+ 		if vVal, ok := v.(string); ok && strings.Contains(vVal, "{") {
+ 			result, dataErr := render.Render(render.Input{
++				Options:      request.options.Options,
+ 				Text:         vVal,
+ 				Values:       payloadValues,
+ 				Interactsh:   request.options.Interactsh,
+--- a/third_party/nuclei/pkg/protocols/network/network.go
++++ b/third_party/nuclei/pkg/protocols/network/network.go
+@@ -5,9 +5,9 @@
+ 
+ 	"github.com/pkg/errors"
+ 
+-	"github.com/projectdiscovery/fastdialer/fastdialer"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
++	fastdialer "github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/controlled"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
+@@ -200,7 +200,7 @@
+ 			continue
+ 		}
+ 
+-		if result, evalErr := render.Render(render.Input{Text: input.Data, Values: preCompileVars}); evalErr == nil && !interactsh.HasMarkers(result.Text) {
++		if result, evalErr := render.Render(render.Input{Text: input.Data, Values: preCompileVars, Options: options.Options}); evalErr == nil && !interactsh.HasMarkers(result.Text) {
+ 			input.Data = result.Text
+ 		}
+ 	}
+@@ -269,7 +269,7 @@
+ 		compiled := &request.Operators
+ 		compiled.ExcludeMatchers = options.ExcludeMatchers
+ 		compiled.TemplateID = options.TemplateID
+-		if err := compiled.Compile(); err != nil {
++		if err := compiled.Compile(options.Options); err != nil {
+ 			return errors.Wrap(err, "could not compile operators")
+ 		}
+ 		request.CompiledOperators = compiled
+--- a/third_party/nuclei/pkg/protocols/network/networkclientpool/clientpool.go
++++ b/third_party/nuclei/pkg/protocols/network/networkclientpool/clientpool.go
+@@ -3,7 +3,7 @@
+ import (
+ 	"fmt"
+ 
+-	"github.com/projectdiscovery/fastdialer/fastdialer"
++	fastdialer "github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/controlled"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+ )
+--- a/third_party/nuclei/pkg/protocols/network/request.go
++++ b/third_party/nuclei/pkg/protocols/network/request.go
+@@ -263,6 +263,7 @@
+ 			}
+ 
+ 			renderedValue, err := render.RenderMap(render.MapInput{
++				Options:      request.options.Options,
+ 				Source:       value,
+ 				Data:         payloads,
+ 				Values:       generators.MergeMaps(variables, value, payloads),
+@@ -357,6 +358,7 @@
+ 
+ 	for _, input := range request.Inputs {
+ 		result, err := render.Render(render.Input{
++			Options:      request.options.Options,
+ 			Text:         input.Data,
+ 			Values:       interimValues,
+ 			Interactsh:   request.options.Interactsh,
+--- a/third_party/nuclei/pkg/protocols/offlinehttp/offlinehttp.go
++++ b/third_party/nuclei/pkg/protocols/offlinehttp/offlinehttp.go
+@@ -43,7 +43,7 @@
+ // Compile compiles the protocol request for further execution.
+ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
+ 	for _, operator := range options.Operators {
+-		if err := operator.Compile(); err != nil {
++		if err := operator.Compile(options.Options); err != nil {
+ 			return errors.Wrap(err, "could not compile operators")
+ 		}
+ 		request.compiledOperators = append(request.compiledOperators, operator)
+--- a/third_party/nuclei/pkg/protocols/protocols.go
++++ b/third_party/nuclei/pkg/protocols/protocols.go
+@@ -5,8 +5,8 @@
+ 	"encoding/base64"
+ 	"sync/atomic"
+ 
+-	"github.com/projectdiscovery/fastdialer/fastdialer"
+ 	"github.com/projectdiscovery/gologger"
++	fastdialer "github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/controlled"
+ 	"github.com/projectdiscovery/ratelimit"
+ 	mapsutil "github.com/projectdiscovery/utils/maps"
+ 	stringsutil "github.com/projectdiscovery/utils/strings"
+@@ -232,7 +232,7 @@
+ // NewVariablesScope creates a variable evaluation scope with terminal data
+ // layers applied in order.
+ func (e *ExecutorOptions) NewVariablesScope(values ...map[string]interface{}) *variables.Scope {
+-	return variables.NewScope().AddData(values...)
++	return variables.NewScope().WithOptions(e.Options).AddData(values...)
+ }
+ 
+ // AddTemplateCtxToVariablesScope adds template context values to a variable
+--- a/third_party/nuclei/pkg/protocols/ssl/ssl.go
++++ b/third_party/nuclei/pkg/protocols/ssl/ssl.go
+@@ -11,7 +11,6 @@
+ 	"github.com/fatih/structs"
+ 	"github.com/pkg/errors"
+ 
+-	"github.com/projectdiscovery/fastdialer/fastdialer"
+ 	"github.com/projectdiscovery/gologger"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+@@ -20,6 +19,7 @@
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
++	fastdialer "github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/controlled"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/eventcreator"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
+@@ -96,9 +96,10 @@
+ 	TLSCipherTypes []string `yaml:"tls_cipher_types,omitempty" json:"tls_cipher_types,omitempty" jsonschema:"title=TLS Cipher Types,description=TLS Cipher Types to enumerate,enum=weak,enum=secure,enum=insecure,enum=all"`
+ 
+ 	// cache any variables that may be needed for operation.
+-	dialer  *fastdialer.Dialer
+-	tlsx    *tlsx.Service
+-	options *protocols.ExecutorOptions
++	dialer      *fastdialer.Dialer
++	tlsx        *tlsx.Service
++	tlsxOptions *clients.Options
++	options     *protocols.ExecutorOptions
+ }
+ 
+ // TmplClusterKey generates a unique key for the request
+@@ -158,7 +159,7 @@
+ 		WildcardCertCheck: true,
+ 		Retries:           request.options.Options.Retries,
+ 		Timeout:           request.options.Options.Timeout,
+-		Fastdialer:        client,
++		Fastdialer:        client.Native(),
+ 		ClientHello:       true,
+ 		ServerHello:       true,
+ 		DisplayDns:        true,
+@@ -167,17 +168,21 @@
+ 		TLsCipherLevel:    request.TLSCipherTypes,
+ 	}
+ 
+-	tlsxService, err := tlsx.New(tlsxOptions)
+-	if err != nil {
+-		return errkit.New("could not create tlsx service")
+-	}
+-	request.tlsx = tlsxService
++	if client.Controlled() {
++		request.tlsxOptions = tlsxOptions
++	} else {
++		tlsxService, err := tlsx.New(tlsxOptions)
++		if err != nil {
++			return errkit.New("could not create tlsx service")
++		}
++		request.tlsx = tlsxService
++	}
+ 
+ 	if len(request.Matchers) > 0 || len(request.Extractors) > 0 {
+ 		compiled := &request.Operators
+ 		compiled.ExcludeMatchers = options.ExcludeMatchers
+ 		compiled.TemplateID = options.TemplateID
+-		if err := compiled.Compile(); err != nil {
++		if err := compiled.Compile(options.Options); err != nil {
+ 			return errkit.Newf("could not compile operators got %v", err)
+ 		}
+ 		request.CompiledOperators = compiled
+@@ -232,7 +237,7 @@
+ 		gologger.Debug().Msgf("SSL Protocol request variables: %s\n", vardump.DumpVariables(payloadValues))
+ 	}
+ 
+-	result, dataErr := render.Render(render.Input{Text: request.Address, Values: payloadValues})
++	result, dataErr := render.Render(render.Input{Text: request.Address, Values: payloadValues, Options: request.options.Options})
+ 	if dataErr != nil {
+ 		requestOptions.Output.Request(requestOptions.TemplateID, input.MetaInput.Input, request.Type().String(), dataErr)
+ 		requestOptions.Progress.IncrementFailedRequestsBy(1)
+@@ -254,8 +259,24 @@
+ 		hostIp = host
+ 	}
+ 
++	service := request.tlsx
++	connectIP := hostIp
++	if request.tlsxOptions != nil {
++		native, _, closeNative, err := request.dialer.NativeForAddress(input.Context(), addressToDial)
++		if err != nil {
++			return err
++		}
++		defer closeNative()
++		config := *request.tlsxOptions
++		config.Fastdialer = native
++		service, err = tlsx.New(&config)
++		if err != nil {
++			return err
++		}
++		connectIP = "127.0.0.1"
++	}
+ 	timeStart := time.Now()
+-	response, err := request.tlsx.Connect(host, hostIp, port)
++	response, err := service.Connect(host, connectIP, port)
+ 	duration := time.Since(timeStart)
+ 	if err != nil {
+ 		requestOptions.Output.Request(requestOptions.TemplateID, input.MetaInput.Input, request.Type().String(), err)
+--- a/third_party/nuclei/pkg/protocols/websocket/websocket.go
++++ b/third_party/nuclei/pkg/protocols/websocket/websocket.go
+@@ -16,7 +16,6 @@
+ 	"github.com/gobwas/ws/wsutil"
+ 	"github.com/pkg/errors"
+ 
+-	"github.com/projectdiscovery/fastdialer/fastdialer"
+ 	"github.com/projectdiscovery/gologger"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
+@@ -24,6 +23,7 @@
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
++	fastdialer "github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/controlled"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/eventcreator"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
+@@ -120,7 +120,7 @@
+ 		compiled := &request.Operators
+ 		compiled.ExcludeMatchers = options.ExcludeMatchers
+ 		compiled.TemplateID = options.TemplateID
+-		if err := compiled.Compile(); err != nil {
++		if err := compiled.Compile(options.Options); err != nil {
+ 			return errors.Wrap(err, "could not compile operators")
+ 		}
+ 		request.CompiledOperators = compiled
+@@ -196,7 +196,7 @@
+ 
+ 	requestOptions := request.options
+ 	for key, value := range request.Headers {
+-		result, dataErr := render.Render(render.Input{Text: value, Values: payloadValues})
++		result, dataErr := render.Render(render.Input{Text: value, Values: payloadValues, Options: request.options.Options})
+ 		if dataErr != nil {
+ 			requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), dataErr)
+ 			requestOptions.Progress.IncrementFailedRequestsBy(1)
+@@ -228,7 +228,7 @@
+ 		gologger.Debug().Msgf("WebSocket Protocol request variables: %s\n", vardump.DumpVariables(payloadValues))
+ 	}
+ 
+-	addressResult, dataErr := render.Render(render.Input{Text: request.Address, Values: payloadValues})
++	addressResult, dataErr := render.Render(render.Input{Text: request.Address, Values: payloadValues, Options: request.options.Options})
+ 	if dataErr != nil {
+ 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), dataErr)
+ 		requestOptions.Progress.IncrementFailedRequestsBy(1)
+@@ -333,7 +333,7 @@
+ 	for _, req := range request.Inputs {
+ 		reqBuilder.Grow(len(req.Data))
+ 
+-		result, dataErr := render.Render(render.Input{Text: req.Data, Values: payloadValues})
++		result, dataErr := render.Render(render.Input{Text: req.Data, Values: payloadValues, Options: request.options.Options})
+ 		if dataErr != nil {
+ 			requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), dataErr)
+ 			requestOptions.Progress.IncrementFailedRequestsBy(1)
+--- a/third_party/nuclei/pkg/protocols/whois/whois.go
++++ b/third_party/nuclei/pkg/protocols/whois/whois.go
+@@ -14,9 +14,9 @@
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
+-	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/eventcreator"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
++	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/replacer"
+ 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
+ 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
+@@ -69,7 +69,7 @@
+ 		compiled := &request.Operators
+ 		compiled.ExcludeMatchers = options.ExcludeMatchers
+ 		compiled.TemplateID = options.TemplateID
+-		if err := compiled.Compile(); err != nil {
++		if err := compiled.Compile(options.Options); err != nil {
+ 			return errors.Wrap(err, "could not compile operators")
+ 		}
+ 		request.CompiledOperators = compiled
+--- a/third_party/nuclei/pkg/types/types.go
++++ b/third_party/nuclei/pkg/types/types.go
+@@ -1,7 +1,9 @@
+ package types
+ 
+ import (
++	"context"
+ 	"io"
++	"net"
+ 	"os"
+ 	"path/filepath"
+ 	"strings"
+@@ -34,6 +36,9 @@
+ 
+ // Options contains the configuration options for nuclei scanner.
+ type Options struct {
++	// ControlledDialContext is a trusted embedding hook, not a template option.
++	ControlledDialContext func(context.Context, string, string) (net.Conn, error)
++	ControlledContext     context.Context
+ 	// Tags contains a list of tags to execute templates for. Multiple paths
+ 	// can be specified with -l flag and -tags can be used in combination with
+ 	// the -l flag.

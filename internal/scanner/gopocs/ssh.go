@@ -19,7 +19,7 @@ func (sshCracker) Try(ctx context.Context, host string, port int, cred Credentia
 
 	// Dial with deadline on BOTH TCP connect AND SSH handshake.
 	// ssh.Dial's Timeout only covers TCP; the handshake can hang forever.
-	conn, err := net.DialTimeout("tcp", addr, timeout)
+	conn, err := dialNative(ctx, "tcp", addr, timeout)
 	if err != nil {
 		return false, err
 	}

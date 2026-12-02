@@ -1,0 +1,353 @@
+--- a/third_party/gokrb5/client/client.go
++++ b/third_party/gokrb5/client/client.go
+@@ -279,7 +279,7 @@
+ 			}
+ 		}
+ 	}
+-	udpCnt, udpKDC, err := cl.Config.GetKDCs(cl.Credentials.Realm(), false)
++	udpCnt, udpKDC, err := cl.networkConfig().GetKDCs(cl.Credentials.Realm(), false)
+ 	if err != nil {
+ 		errs = append(errs, fmt.Sprintf("error when resolving KDCs for UDP communication: %v", err))
+ 	}
+@@ -289,7 +289,7 @@
+ 		b, _ := json.MarshalIndent(&udpKDC, "", "  ")
+ 		fmt.Fprintf(w, "UDP KDCs: %s\n", string(b))
+ 	}
+-	tcpCnt, tcpKDC, err := cl.Config.GetKDCs(cl.Credentials.Realm(), false)
++	tcpCnt, tcpKDC, err := cl.networkConfig().GetKDCs(cl.Credentials.Realm(), false)
+ 	if err != nil {
+ 		errs = append(errs, fmt.Sprintf("error when resolving KDCs for TCP communication: %v", err))
+ 	}
+--- a/third_party/gokrb5/client/network.go
++++ b/third_party/gokrb5/client/network.go
+@@ -1,6 +1,7 @@
+ package client
+ 
+ import (
++	"context"
+ 	"encoding/binary"
+ 	"fmt"
+ 	"io"
+@@ -8,6 +9,7 @@
+ 	"strings"
+ 	"time"
+ 
++	"github.com/jcmturner/gokrb5/v8/config"
+ 	"github.com/jcmturner/gokrb5/v8/iana/errorcode"
+ 	"github.com/jcmturner/gokrb5/v8/messages"
+ )
+@@ -70,11 +72,11 @@
+ // sendKDCUDP sends bytes to the KDC via UDP.
+ func (cl *Client) sendKDCUDP(realm string, b []byte) ([]byte, error) {
+ 	var r []byte
+-	_, kdcs, err := cl.Config.GetKDCs(realm, false)
+-	if err != nil {
+-		return r, err
+-	}
+-	r, err = dialSendUDP(kdcs, b)
++	_, kdcs, err := cl.networkConfig().GetKDCs(realm, false)
++	if err != nil {
++		return r, err
++	}
++	r, err = dialSendUDP(kdcs, b, cl.dialTimeout)
+ 	if err != nil {
+ 		return r, err
+ 	}
+@@ -82,16 +84,14 @@
+ }
+ 
+ // dialSendUDP establishes a UDP connection to a KDC.
+-func dialSendUDP(kdcs map[int]string, b []byte) ([]byte, error) {
++func dialSendUDP(kdcs map[int]string, b []byte, dialers ...func(string, string, time.Duration) (net.Conn, error)) ([]byte, error) {
++	dial := net.DialTimeout
++	if len(dialers) > 0 {
++		dial = dialers[0]
++	}
+ 	var errs []string
+ 	for i := 1; i <= len(kdcs); i++ {
+-		udpAddr, err := net.ResolveUDPAddr("udp", kdcs[i])
+-		if err != nil {
+-			errs = append(errs, fmt.Sprintf("error resolving KDC address: %v", err))
+-			continue
+-		}
+-
+-		conn, err := net.DialTimeout("udp", udpAddr.String(), 5*time.Second)
++		conn, err := dial("udp", kdcs[i], 5*time.Second)
+ 		if err != nil {
+ 			errs = append(errs, fmt.Sprintf("error setting dial timeout on connection to %s: %v", kdcs[i], err))
+ 			continue
+@@ -100,8 +100,7 @@
+ 			errs = append(errs, fmt.Sprintf("error setting deadline on connection to %s: %v", kdcs[i], err))
+ 			continue
+ 		}
+-		// conn is guaranteed to be a UDPConn
+-		rb, err := sendUDP(conn.(*net.UDPConn), b)
++		rb, err := sendUDP(conn, b)
+ 		if err != nil {
+ 			errs = append(errs, fmt.Sprintf("error sneding to %s: %v", kdcs[i], err))
+ 			continue
+@@ -112,7 +111,7 @@
+ }
+ 
+ // sendUDP sends bytes to connection over UDP.
+-func sendUDP(conn *net.UDPConn, b []byte) ([]byte, error) {
++func sendUDP(conn net.Conn, b []byte) ([]byte, error) {
+ 	var r []byte
+ 	defer conn.Close()
+ 	_, err := conn.Write(b)
+@@ -120,7 +119,7 @@
+ 		return r, fmt.Errorf("error sending to (%s): %v", conn.RemoteAddr().String(), err)
+ 	}
+ 	udpbuf := make([]byte, 4096)
+-	n, _, err := conn.ReadFrom(udpbuf)
++	n, err := conn.Read(udpbuf)
+ 	r = udpbuf[:n]
+ 	if err != nil {
+ 		return r, fmt.Errorf("sending over UDP failed to %s: %v", conn.RemoteAddr().String(), err)
+@@ -134,11 +133,11 @@
+ // sendKDCTCP sends bytes to the KDC via TCP.
+ func (cl *Client) sendKDCTCP(realm string, b []byte) ([]byte, error) {
+ 	var r []byte
+-	_, kdcs, err := cl.Config.GetKDCs(realm, true)
+-	if err != nil {
+-		return r, err
+-	}
+-	r, err = dialSendTCP(kdcs, b)
++	_, kdcs, err := cl.networkConfig().GetKDCs(realm, true)
++	if err != nil {
++		return r, err
++	}
++	r, err = dialSendTCP(kdcs, b, cl.dialTimeout)
+ 	if err != nil {
+ 		return r, err
+ 	}
+@@ -146,16 +145,14 @@
+ }
+ 
+ // dialKDCTCP establishes a TCP connection to a KDC.
+-func dialSendTCP(kdcs map[int]string, b []byte) ([]byte, error) {
++func dialSendTCP(kdcs map[int]string, b []byte, dialers ...func(string, string, time.Duration) (net.Conn, error)) ([]byte, error) {
++	dial := net.DialTimeout
++	if len(dialers) > 0 {
++		dial = dialers[0]
++	}
+ 	var errs []string
+ 	for i := 1; i <= len(kdcs); i++ {
+-		tcpAddr, err := net.ResolveTCPAddr("tcp", kdcs[i])
+-		if err != nil {
+-			errs = append(errs, fmt.Sprintf("error resolving KDC address: %v", err))
+-			continue
+-		}
+-
+-		conn, err := net.DialTimeout("tcp", tcpAddr.String(), 5*time.Second)
++		conn, err := dial("tcp", kdcs[i], 5*time.Second)
+ 		if err != nil {
+ 			errs = append(errs, fmt.Sprintf("error setting dial timeout on connection to %s: %v", kdcs[i], err))
+ 			continue
+@@ -164,8 +161,7 @@
+ 			errs = append(errs, fmt.Sprintf("error setting deadline on connection to %s: %v", kdcs[i], err))
+ 			continue
+ 		}
+-		// conn is guaranteed to be a TCPConn
+-		rb, err := sendTCP(conn.(*net.TCPConn), b)
++		rb, err := sendTCP(conn, b)
+ 		if err != nil {
+ 			errs = append(errs, fmt.Sprintf("error sneding to %s: %v", kdcs[i], err))
+ 			continue
+@@ -176,7 +172,7 @@
+ }
+ 
+ // sendTCP sends bytes to connection over TCP.
+-func sendTCP(conn *net.TCPConn, b []byte) ([]byte, error) {
++func sendTCP(conn net.Conn, b []byte) ([]byte, error) {
+ 	defer conn.Close()
+ 	var r []byte
+ 	// RFC 4120 7.2.2 specifies the first 4 bytes indicate the length of the message in big endian order.
+@@ -206,6 +202,35 @@
+ 	}
+ 	return rb, nil
+ }
++
++func (cl *Client) networkConfig() *config.Config {
++	return cl.Config.WithDNSResolver(cl.settings.context, cl.settings.dialContext)
++}
++
++func (cl *Client) dialTimeout(network, address string, timeout time.Duration) (net.Conn, error) {
++	if cl.settings.dialContext == nil {
++		return net.DialTimeout(network, address, timeout)
++	}
++	parent := cl.settings.context
++	if parent == nil {
++		parent = context.Background()
++	}
++	ctx, cancel := context.WithTimeout(parent, timeout)
++	defer cancel()
++	conn, err := cl.settings.dialContext(ctx, network, address)
++	if err != nil {
++		return nil, err
++	}
++	stop := context.AfterFunc(parent, func() { _ = conn.Close() })
++	return &executionConn{Conn: conn, stop: stop}, nil
++}
++
++type executionConn struct {
++	net.Conn
++	stop func() bool
++}
++
++func (c *executionConn) Close() error { c.stop(); return c.Conn.Close() }
+ 
+ // checkForKRBError checks if the response bytes from the KDC are a KRBError.
+ func checkForKRBError(b []byte) ([]byte, error) {
+--- a/third_party/gokrb5/client/passwd.go
++++ b/third_party/gokrb5/client/passwd.go
+@@ -50,7 +50,7 @@
+ }
+ 
+ func (cl *Client) sendToKPasswd(msg kadmin.Request) (r kadmin.Reply, err error) {
+-	_, kps, err := cl.Config.GetKpasswdServers(cl.Credentials.Domain(), true)
++	_, kps, err := cl.networkConfig().GetKpasswdServers(cl.Credentials.Domain(), true)
+ 	if err != nil {
+ 		return
+ 	}
+@@ -60,12 +60,12 @@
+ 	}
+ 	var rb []byte
+ 	if len(b) <= cl.Config.LibDefaults.UDPPreferenceLimit {
+-		rb, err = dialSendUDP(kps, b)
++		rb, err = dialSendUDP(kps, b, cl.dialTimeout)
+ 		if err != nil {
+ 			return
+ 		}
+ 	} else {
+-		rb, err = dialSendTCP(kps, b)
++		rb, err = dialSendTCP(kps, b, cl.dialTimeout)
+ 		if err != nil {
+ 			return
+ 		}
+--- a/third_party/gokrb5/client/settings.go
++++ b/third_party/gokrb5/client/settings.go
+@@ -1,13 +1,17 @@
+ package client
+ 
+ import (
++	"context"
+ 	"encoding/json"
+ 	"fmt"
+ 	"log"
++	"net"
+ )
+ 
+ // Settings holds optional client settings.
+ type Settings struct {
++	context                 context.Context
++	dialContext             func(context.Context, string, string) (net.Conn, error)
+ 	disablePAFXFast         bool
+ 	assumePreAuthentication bool
+ 	preAuthEType            int32
+@@ -27,6 +31,11 @@
+ 		set(s)
+ 	}
+ 	return s
++}
++
++// WithDialContext binds all client connections to an embedding execution.
++func WithDialContext(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error)) func(*Settings) {
++	return func(s *Settings) { s.context, s.dialContext = ctx, dial }
+ }
+ 
+ // DisablePAFXFAST used to configure the client to not use PA_FX_FAST.
+--- a/third_party/gokrb5/config/hosts.go
++++ b/third_party/gokrb5/config/hosts.go
+@@ -1,6 +1,7 @@
+ package config
+ 
+ import (
++	"context"
+ 	"fmt"
+ 	"math/rand"
+ 	"net"
+@@ -43,7 +44,7 @@
+ 	if tcp {
+ 		proto = "tcp"
+ 	}
+-	index, addrs, err := dnsutils.OrderedSRV("kerberos", proto, realm)
++	index, addrs, err := c.orderedSRV("kerberos", proto, realm)
+ 	if err != nil {
+ 		return count, kdcs, err
+ 	}
+@@ -69,12 +70,12 @@
+ 		if tcp {
+ 			proto = "tcp"
+ 		}
+-		c, addrs, err := dnsutils.OrderedSRV("kpasswd", proto, realm)
++		countSRV, addrs, err := c.orderedSRV("kpasswd", proto, realm)
+ 		if err != nil {
+ 			return count, kdcs, err
+ 		}
+-		if c < 1 {
+-			c, addrs, err = dnsutils.OrderedSRV("kerberos-adm", proto, realm)
++		if countSRV < 1 {
++			countSRV, addrs, err = c.orderedSRV("kerberos-adm", proto, realm)
+ 			if err != nil {
+ 				return count, kdcs, err
+ 			}
+@@ -82,7 +83,7 @@
+ 		if len(addrs) < 1 {
+ 			return count, kdcs, fmt.Errorf("no kpasswd or kadmin SRV records found for realm %s", realm)
+ 		}
+-		count = c
++		count = countSRV
+ 		for k, v := range addrs {
+ 			kdcs[k] = strings.TrimRight(v.Target, ".") + ":" + strconv.Itoa(int(v.Port))
+ 		}
+@@ -115,6 +116,39 @@
+ 	return count, kdcs, nil
+ }
+ 
++// WithDNSResolver returns a copy whose SRV discovery uses the same controlled
++// transport as the client. It does not modify shared caller configuration.
++func (c *Config) WithDNSResolver(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error)) *Config {
++	if dial == nil {
++		return c
++	}
++	if ctx == nil {
++		ctx = context.Background()
++	}
++	copy := *c
++	resolver := &net.Resolver{PreferGo: true, Dial: dial}
++	copy.lookupSRV = func(service, proto, name string) (string, []*net.SRV, error) {
++		return resolver.LookupSRV(ctx, service, proto, name)
++	}
++	return &copy
++}
++
++func (c *Config) orderedSRV(service, proto, name string) (int, map[int]*net.SRV, error) {
++	if c.lookupSRV == nil {
++		return dnsutils.OrderedSRV(service, proto, name)
++	}
++	_, records, err := c.lookupSRV(service, proto, name)
++	if err != nil {
++		return 0, nil, err
++	}
++	// net.Resolver already orders by priority and randomizes by SRV weight.
++	ordered := make(map[int]*net.SRV, len(records))
++	for i, record := range records {
++		ordered[i+1] = record
++	}
++	return len(records), ordered, nil
++}
++
+ func randServOrder(ks []string) map[int]string {
+ 	kdcs := make(map[int]string)
+ 	count := len(ks)
+--- a/third_party/gokrb5/config/krb5conf.go
++++ b/third_party/gokrb5/config/krb5conf.go
+@@ -22,6 +22,7 @@
+ 
+ // Config represents the KRB5 configuration.
+ type Config struct {
++	lookupSRV   func(service, proto, name string) (string, []*net.SRV, error)
+ 	LibDefaults LibDefaults
+ 	Realms      []Realm
+ 	DomainRealm DomainRealm
