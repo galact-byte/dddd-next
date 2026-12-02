@@ -31,7 +31,7 @@ func shouldRunGoPocs(cfg config.Config) bool {
 }
 
 func shouldRunShiro(cfg config.Config) bool {
-	return !cfg.NoPoc && strings.TrimSpace(cfg.PocName) == ""
+	return !cfg.NoPoc && !cfg.NoWebPoc && strings.TrimSpace(cfg.PocName) == ""
 }
 
 func shouldRunPassiveSubfinder(cfg config.Config) bool {
@@ -55,6 +55,7 @@ func buildNucleiOptions(cfg config.Config) nuclei.Options {
 	}
 	opts.Tags = append([]string(nil), cfg.Tags...)
 	opts.ExcludeTags = append([]string(nil), cfg.ExcludeTags...)
+	opts.Headless, opts.Code = cfg.Headless, cfg.Code
 	opts.NoInteractsh = cfg.NoInteractsh
 	opts.InteractshServer = cfg.InteractshServer
 	opts.InteractshToken = cfg.InteractshToken
@@ -63,13 +64,14 @@ func buildNucleiOptions(cfg config.Config) nuclei.Options {
 
 func buildHTTPProbeOptions(cfg config.Config, targets []string, requestPaths []string) httpprobe.Options {
 	return httpprobe.Options{
-		Targets:         targets,
-		RequestPaths:    requestPaths,
-		TechDetect:      true,
-		FollowRedirects: true,
-		Proxy:           cfg.ProxyURL,
-		Threads:         cfg.WebThreads,
-		TimeoutSeconds:  cfg.WebTimeout,
+		Targets:          targets,
+		RequestPaths:     requestPaths,
+		TechDetect:       true,
+		FollowRedirects:  true,
+		Proxy:            cfg.ProxyURL,
+		NoFallbackScheme: cfg.NoFallbackScheme,
+		Threads:          cfg.WebThreads,
+		TimeoutSeconds:   cfg.WebTimeout,
 	}
 }
 

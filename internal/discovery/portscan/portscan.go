@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"dddd-next/internal/netguard"
 )
 
 // DefaultPortsSpec is the original dddd TOP1000 default port list. An earlier
@@ -215,8 +217,9 @@ func dialOpen(ctx context.Context, host string, port int, timeout time.Duration)
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
-		d := net.Dialer{Timeout: timeout}
-		conn, err := d.DialContext(ctx, "tcp", addr)
+		attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+		conn, err := (netguard.Dialer{Operation: "active_scan"}).DialContext(attemptCtx, "tcp", addr)
+		cancel()
 		if err == nil {
 			_ = conn.Close()
 			return true, nil

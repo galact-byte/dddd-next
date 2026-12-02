@@ -1,0 +1,178 @@
+--- /dev/null
++++ b/third_party/fingerprintx/pkg/plugins/dial.go
+@@ -0,0 +1,41 @@
++package plugins
++
++import (
++	"context"
++	"net"
++	"strconv"
++	"time"
++)
++
++// Dial uses the original hostname when a caller owns authorization and DNS.
++func (t Target) Dial(network string, timeout time.Duration) (net.Conn, error) {
++	ctx := t.Context
++	if ctx == nil {
++		ctx = context.Background()
++	}
++	ctx, cancel := context.WithTimeout(ctx, timeout)
++	defer cancel()
++	if t.DialContext == nil {
++		return (&net.Dialer{}).DialContext(ctx, network, t.Address.String())
++	}
++	host := t.Host
++	if host == "" {
++		host = t.Address.Addr().String()
++	}
++	connection, err := t.DialContext(ctx, network, net.JoinHostPort(host, strconv.Itoa(int(t.Address.Port()))))
++	if err != nil {
++		return nil, err
++	}
++	if t.Context == nil {
++		return connection, nil
++	}
++	stop := context.AfterFunc(t.Context, func() { _ = connection.Close() })
++	return &contextConn{Conn: connection, stop: stop}, nil
++}
++
++type contextConn struct {
++	net.Conn
++	stop func() bool
++}
++
++func (c *contextConn) Close() error { c.stop(); return c.Conn.Close() }
+--- a/third_party/fingerprintx/pkg/plugins/services/ssh/ssh.go
++++ b/third_party/fingerprintx/pkg/plugins/services/ssh/ssh.go
+@@ -263,7 +263,22 @@
+ 		"3des-cbc",
+ 	)
+ 
+-	authClient, err := ssh.Dial("tcp", target.Address.String(), &conf)
++	authTarget := target
++	if target.AuthenticationDialContext != nil {
++		authTarget.DialContext = target.AuthenticationDialContext
++	}
++	authConn, err := authTarget.Dial("tcp", timeout)
++	var authClient *ssh.Client
++	if err == nil {
++		_ = authConn.SetDeadline(time.Now().Add(timeout))
++		client, channels, requests, connectErr := ssh.NewClientConn(authConn, target.Address.String(), &conf)
++		err = connectErr
++		if err != nil {
++			_ = authConn.Close()
++		} else {
++			authClient = ssh.NewClient(client, channels, requests)
++		}
++	}
+ 
+ 	if err != nil {
+ 		passwordAuth = strings.Contains(err.Error(), "password") || strings.Contains(err.Error(), "keyboard-interactive")
+--- a/third_party/fingerprintx/pkg/plugins/types.go
++++ b/third_party/fingerprintx/pkg/plugins/types.go
+@@ -15,6 +15,7 @@
+ package plugins
+ 
+ import (
++	"context"
+ 	"encoding/json"
+ 	"net"
+ 	"net/http"
+@@ -244,6 +245,10 @@
+ type Target struct {
+ 	Address netip.AddrPort
+ 	Host    string
++	// DialContext replaces all target connections, including plugin reconnects.
++	DialContext               func(context.Context, string, string) (net.Conn, error)
++	AuthenticationDialContext func(context.Context, string, string) (net.Conn, error)
++	Context                   context.Context
+ }
+ 
+ type Plugin interface {
+@@ -406,7 +411,7 @@
+ func (e ServiceRedis) Type() string { return ProtoRedis }
+ 
+ type ServiceFTP struct {
+-	Banner         string `json:"banner"`
++	Banner string `json:"banner"`
+ }
+ 
+ func (e ServiceFTP) Type() string { return ProtoFTP }
+--- a/third_party/fingerprintx/pkg/scan/simple_scan.go
++++ b/third_party/fingerprintx/pkg/scan/simple_scan.go
+@@ -75,10 +75,9 @@
+ func (c *Config) UDPScanTarget(target plugins.Target) (*plugins.Service, error) {
+ 	// first check the default port mappings for TCP / TLS
+ 	for _, plugin := range sortedUDPPlugins {
+-		ip := target.Address.Addr().String()
+ 		port := target.Address.Port()
+ 		if plugin.PortPriority(port) {
+-			conn, err := DialUDP(ip, port)
++			conn, err := target.Dial("udp", 2*time.Second)
+ 			if err != nil {
+ 				return nil, fmt.Errorf("unable to connect, err = %w", err)
+ 			}
+@@ -98,7 +97,7 @@
+ 	}
+ 
+ 	for _, plugin := range sortedUDPPlugins {
+-		conn, err := DialUDP(target.Address.Addr().String(), target.Address.Port())
++		conn, err := target.Dial("udp", 2*time.Second)
+ 		if err != nil {
+ 			return nil, fmt.Errorf("unable to connect, err = %w", err)
+ 		}
+@@ -117,13 +116,12 @@
+ // The slow lane isn't as focused on performance and instead tries to be as
+ // accurate as possible.
+ func (c *Config) SimpleScanTarget(target plugins.Target) (*plugins.Service, error) {
+-	ip := target.Address.Addr().String()
+ 	port := target.Address.Port()
+ 
+ 	// first check the default port mappings for TCP / TLS
+ 	for _, plugin := range sortedTCPPlugins {
+ 		if plugin.PortPriority(port) {
+-			conn, err := DialTCP(ip, port)
++			conn, err := target.Dial("tcp", 2*time.Second)
+ 			if err != nil {
+ 				return nil, fmt.Errorf("unable to connect, err = %w", err)
+ 			}
+@@ -182,7 +180,7 @@
+ 		}
+ 	} else {
+ 		for _, plugin := range sortedTCPPlugins {
+-			conn, err := DialTCP(ip, port)
++			conn, err := target.Dial("tcp", 2*time.Second)
+ 			if err != nil {
+ 				return nil, fmt.Errorf("unable to connect, err = %w", err)
+ 			}
+@@ -207,6 +205,7 @@
+ 	config *Config,
+ 	plugin plugins.Plugin,
+ ) (*plugins.Service, error) {
++	defer conn.Close()
+ 	// Log probe start.
+ 	if config.Verbose {
+ 		log.Printf("%v %v-> scanning %v\n",
+@@ -238,7 +237,21 @@
+ 		c.ServerName = target.Host
+ 		config = c
+ 	}
+-	return tls.DialWithDialer(dialer, "tcp", target.Address.String(), config)
++	if target.DialContext == nil {
++		return tls.DialWithDialer(dialer, "tcp", target.Address.String(), config)
++	}
++	connection, err := target.Dial("tcp", 2*time.Second)
++	if err != nil {
++		return nil, err
++	}
++	secure := tls.Client(connection, config)
++	_ = secure.SetDeadline(time.Now().Add(2 * time.Second))
++	if err := secure.Handshake(); err != nil {
++		_ = connection.Close()
++		return nil, err
++	}
++	_ = secure.SetDeadline(time.Time{})
++	return secure, nil
+ }
+ 
+ func DialTCP(ip string, port uint16) (net.Conn, error) {

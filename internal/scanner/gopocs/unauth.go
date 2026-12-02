@@ -49,7 +49,7 @@ var adbConnectMsg = []byte{
 }
 
 func probeMemcached(ctx context.Context, host string, port int, timeout time.Duration) (*types.Finding, error) {
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), timeout)
+	conn, err := dialNative(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)), timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +76,7 @@ func probeMemcached(ctx context.Context, host string, port int, timeout time.Dur
 }
 
 func probeADB(ctx context.Context, host string, port int, timeout time.Duration) (*types.Finding, error) {
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), timeout)
+	conn, err := dialNative(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)), timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +103,7 @@ func probeADB(ctx context.Context, host string, port int, timeout time.Duration)
 }
 
 func probeJDWP(ctx context.Context, host string, port int, timeout time.Duration) (*types.Finding, error) {
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), timeout)
+	conn, err := dialNative(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)), timeout)
 	if err != nil {
 		return nil, err
 	}

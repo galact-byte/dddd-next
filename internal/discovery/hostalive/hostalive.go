@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 
+	"dddd-next/internal/netguard"
+
 	"golang.org/x/net/icmp"
 )
 
@@ -81,8 +83,9 @@ loop:
 }
 
 func tcpOpen(ctx context.Context, host string, port int, timeout time.Duration) bool {
-	d := net.Dialer{Timeout: timeout}
-	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	conn, err := (netguard.Dialer{Operation: "active_scan"}).DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		return false
 	}
@@ -96,6 +99,18 @@ func tcpOpen(ctx context.Context, host string, port int, timeout time.Duration) 
 func CheckLive(ctx context.Context, hosts []string, forcePing bool) []string {
 	if len(hosts) == 0 {
 		return nil
+	}
+	if netguard.Enabled() {
+		var alive []string
+		for _, host := range hosts {
+			if ctx.Err() != nil {
+				break
+			}
+			if ok, err := netguard.ProbeICMP(ctx, host); err == nil && ok {
+				alive = append(alive, host)
+			}
+		}
+		return mergeAlive(hosts, alive)
 	}
 	alive, pending := splitLoopbackHosts(hosts)
 	if len(pending) == 0 {

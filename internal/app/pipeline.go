@@ -39,6 +39,7 @@ import (
 	"dddd-next/internal/discovery/synscan"
 	"dddd-next/internal/discovery/uncover"
 	"dddd-next/internal/fingerprint"
+	"dddd-next/internal/netguard"
 	"dddd-next/internal/reporter"
 	"dddd-next/internal/scanner/gopocs"
 	"dddd-next/internal/scanner/nuclei"
@@ -131,7 +132,11 @@ func (p *Pipeline) Run(ctx context.Context) (runErr error) {
 	}
 	openPorts := append([]portscan.Result(nil), directPorts...)
 	if len(portscanSpecs) > 0 {
-		openPorts = append(openPorts, p.scanPorts(ctx, portscanSpecs)...)
+		ports, err := p.scanPorts(ctx, portscanSpecs)
+		if err != nil {
+			return err
+		}
+		openPorts = append(openPorts, ports...)
 	}
 	if len(searchQueries) > 0 {
 		openPorts = append(openPorts, p.recon(ctx, searchQueries)...)
@@ -191,7 +196,7 @@ func (p *Pipeline) Run(ctx context.Context) (runErr error) {
 	}
 	liveURLs = dedup(liveURLs)
 
-	if len(liveURLs) > 0 && !p.cfg.NoPoc {
+	if len(liveURLs) > 0 && !p.cfg.NoPoc && !p.cfg.NoWebPoc {
 		runErr = p.runNuclei(ctx, liveURLs, fpHits)
 		if shouldRunShiro(p.cfg) {
 			p.shiroScan(ctx, liveURLs)
@@ -253,17 +258,16 @@ func (p *Pipeline) parseTargets() (probeInputs []string, directPorts []portscan.
 
 // scanPorts expands CIDR/IP-range specs into hosts, optionally pre-filters by
 // liveness, then scans ports via TCP connect (default) or SYN (-st syn).
-func (p *Pipeline) scanPorts(ctx context.Context, specs []string) []portscan.Result {
+func (p *Pipeline) scanPorts(ctx context.Context, specs []string) ([]portscan.Result, error) {
 	hosts, err := portscan.ExpandHosts(specs)
 	if err != nil {
-		fmt.Printf("\x1b[31m[!]\x1b[0m portscan: %v\n", err)
-		return nil
+		return nil, fmt.Errorf("app: portscan: %w", err)
 	}
 
 	if !p.cfg.SkipHostDiscovery && (p.cfg.PingFirst || p.cfg.TCPPing) {
 		hosts = p.hostDiscovery(ctx, hosts)
 		if len(hosts) == 0 {
-			return nil
+			return nil, nil
 		}
 	}
 
@@ -271,6 +275,8 @@ func (p *Pipeline) scanPorts(ctx context.Context, specs []string) []portscan.Res
 	if p.cfg.ScanType == "syn" {
 		if results, ok := p.synScan(ctx, hosts); ok {
 			open = results
+		} else if netguard.Enabled() {
+			return nil, fmt.Errorf("app: controlled SYN probe failed; TCP-connect fallback is disabled")
 		} else {
 			fmt.Println("\x1b[31m[!]\x1b[0m SYN scan unavailable (needs npcap/admin); falling back to TCP connect")
 			open = p.tcpScan(ctx, hosts)
@@ -285,7 +291,7 @@ func (p *Pipeline) scanPorts(ctx context.Context, specs []string) []portscan.Res
 		_ = p.auditor.LogInfo("port-open", map[string]any{"host": r.Host, "port": r.Port})
 	}
 	fmt.Printf("\x1b[32m[*]\x1b[0m open ports: %d\n", len(open))
-	return open
+	return open, nil
 }
 
 // tcpScan runs the dependency-free TCP connect scanner over the configured port
@@ -888,11 +894,12 @@ func (p *Pipeline) dirProbe(ctx context.Context, baseURLs []string, known map[st
 	defer progress.Close()
 
 	probe := httpprobe.New(httpprobe.Options{
-		Targets:         baseURLs,
-		RequestPaths:    paths,
-		TechDetect:      true,
-		FollowRedirects: true,
-		Proxy:           p.cfg.ProxyURL,
+		Targets:          baseURLs,
+		RequestPaths:     paths,
+		TechDetect:       true,
+		FollowRedirects:  true,
+		Proxy:            p.cfg.ProxyURL,
+		NoFallbackScheme: p.cfg.NoFallbackScheme,
 		// Modest concurrency: hammering one root with many paths can overwhelm a
 		// fragile target into dropping connections, which read as false negatives.
 		Threads:    15,
@@ -1658,12 +1665,13 @@ func (p *Pipeline) vhostProbe(ctx context.Context, liveURLs []string) ([]string,
 	progress := p.progress(ctx, "Host 绑定探测", "结果事件", -1)
 	defer progress.Close()
 	probe := httpprobe.New(httpprobe.Options{
-		Targets:         targets,
-		TechDetect:      true,
-		FollowRedirects: true,
-		Proxy:           p.cfg.ProxyURL,
-		Threads:         50,
-		OnComplete:      progress.Advance,
+		Targets:          targets,
+		TechDetect:       true,
+		FollowRedirects:  true,
+		Proxy:            p.cfg.ProxyURL,
+		NoFallbackScheme: p.cfg.NoFallbackScheme,
+		Threads:          50,
+		OnComplete:       progress.Advance,
 	})
 	ch, err := probe.Run(ctx)
 	if err != nil {
@@ -1822,7 +1830,7 @@ func (p *Pipeline) runLowPerception(ctx context.Context, queries []string) error
 	if len(openPorts) > 0 && shouldRunGoPocs(p.cfg) {
 		p.bruteForce(ctx, openPorts, services)
 	}
-	if len(liveURLs) > 0 && !p.cfg.NoPoc {
+	if len(liveURLs) > 0 && !p.cfg.NoPoc && !p.cfg.NoWebPoc {
 		err := p.runNuclei(ctx, liveURLs, fpHits)
 		if shouldRunShiro(p.cfg) {
 			p.shiroScan(ctx, liveURLs)

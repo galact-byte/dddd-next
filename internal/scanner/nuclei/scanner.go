@@ -26,13 +26,18 @@ import (
 	"path/filepath"
 	"strings"
 
+	"dddd-next/internal/netguard"
 	_ "dddd-next/internal/nucleiinit"
 	"dddd-next/internal/types"
 
+	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/gologger/formatter"
+	"github.com/projectdiscovery/gologger/writer"
 	nucleilib "github.com/projectdiscovery/nuclei/v3/lib"
 	nucleiconfig "github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/index"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 )
 
@@ -66,6 +71,8 @@ type Options struct {
 	// Proxy is a list of proxy URLs (e.g. ["http://127.0.0.1:7890"]).
 	Proxy []string
 
+	Headless         bool
+	Code             bool
 	NoInteractsh     bool
 	InteractshServer string
 	InteractshToken  string
@@ -99,10 +106,12 @@ func DefaultOptions() Options {
 // Scanner runs nuclei templates against a set of targets and emits findings.
 //
 // One Scanner can be reused across multiple Scan calls but is NOT safe for
-// concurrent Scan invocations. Use multiple Scanners for parallel scans.
+// concurrent calls, including Close. Use multiple Scanners for parallel scans.
 type Scanner struct {
 	opts   Options
+	ctx    context.Context
 	engine *nucleilib.NucleiEngine
+	closed bool
 }
 
 // New constructs a Scanner. The provided ctx is bound to the underlying
@@ -112,6 +121,11 @@ type Scanner struct {
 func New(ctx context.Context, opts Options) (*Scanner, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if netguard.Enabled() && (opts.Headless || opts.Code) {
+		if err := netguard.VerifyIsolation(); err != nil {
+			return nil, fmt.Errorf("nuclei: kernel isolation required: %w", err)
+		}
 	}
 	if strings.TrimSpace(opts.TemplatesDir) == "" {
 		return nil, errors.New("nuclei: template root directory is required")
@@ -127,16 +141,20 @@ func New(ctx context.Context, opts Options) (*Scanner, error) {
 	// Explicit POC files still resolve shared resources through this global.
 	nucleiconfig.DefaultConfig.SetTemplatesDir(root)
 	sdkOpts := buildSDKOptions(opts)
+	sdkOpts = append(sdkOpts, func(e *nucleilib.NucleiEngine) error {
+		e.Options().ControlledContext = ctx
+		return nil
+	})
 	engine, err := nucleilib.NewNucleiEngineCtx(ctx, sdkOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("nuclei: init engine: %w", err)
 	}
-	return &Scanner{opts: opts, engine: engine}, nil
+	return &Scanner{opts: opts, ctx: ctx, engine: engine}, nil
 }
 
 // Scan executes nuclei against targets, sending each match to the returned
-// channel. The channel is closed when the scan ends or ctx is canceled. Any
-// fatal scan error is delivered on the returned errCh exactly once before
+// channel. The channel closes after execution and pending OOB callbacks finish.
+// Cancellation stops result delivery. Any fatal scan error is delivered exactly once before
 // errCh is closed.
 //
 // Caller must drain `findings` to completion (otherwise the producer
@@ -145,8 +163,18 @@ func (s *Scanner) Scan(ctx context.Context, targets []string) (findings <-chan t
 	if len(targets) == 0 {
 		return nil, nil, errors.New("nuclei: no targets")
 	}
+	if s.closed {
+		return nil, nil, errors.New("nuclei: scanner is closed")
+	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if s.engine == nil {
+		fresh, err := New(s.ctx, s.opts)
+		if err != nil {
+			return nil, nil, err
+		}
+		s.engine = fresh.engine
 	}
 
 	// LoadAllTemplates may take seconds — front-load it so the caller fails
@@ -162,6 +190,12 @@ func (s *Scanner) Scan(ctx context.Context, targets []string) (findings <-chan t
 	go func() {
 		defer close(out)
 		defer close(errs)
+		defer func() {
+			// ExecuteCallbackWithCtx waits for template execution, not OOB polling.
+			// Close drains the polling client before its result stream can close.
+			s.engine.Close()
+			s.engine = nil
+		}()
 
 		callback := func(ev *output.ResultEvent) {
 			if ev == nil {
@@ -220,11 +254,14 @@ func (s *Scanner) allTemplatesFiltered(ctx context.Context) bool {
 // Close releases resources held by the underlying nuclei engine. Safe to call
 // multiple times; nil-safe.
 func (s *Scanner) Close() error {
-	if s == nil || s.engine == nil {
+	if s == nil {
 		return nil
 	}
-	s.engine.Close()
-	s.engine = nil
+	s.closed = true
+	if s.engine != nil {
+		s.engine.Close()
+		s.engine = nil
+	}
 	return nil
 }
 
@@ -254,7 +291,32 @@ func ensureIgnoreFile() error {
 // options slice. Kept as a free function so it's trivially testable without
 // initializing a real engine.
 func buildSDKOptions(o Options) []nucleilib.NucleiSDKOptions {
-	var opts []nucleilib.NucleiSDKOptions
+	logger := &gologger.Logger{}
+	logger.SetFormatter(formatter.NewCLI(false))
+	logger.SetWriter(writer.NewCLI())
+	opts := []nucleilib.NucleiSDKOptions{nucleilib.WithLogger(logger)}
+	if o.Headless {
+		opts = append(opts, nucleilib.EnableHeadlessWithOpts(&nucleilib.HeadlessOpts{UseChrome: true, PageTimeout: 20}))
+	}
+	if o.Code {
+		opts = append(opts, nucleilib.EnableCodeTemplates())
+	}
+	if netguard.Enabled() {
+		opts = append(opts, nucleilib.WithControlledDialer(netguard.Dialer{Operation: "exploit"}.DialContext))
+		oob := interactsh.DefaultOptions(nil, nil, nil)
+		oob.NoInteractsh = o.NoInteractsh
+		if !o.NoInteractsh {
+			client, err := netguard.OobClient()
+			if err != nil {
+				opts = append(opts, func(*nucleilib.NucleiEngine) error { return err })
+			} else {
+				oob.HTTPClient = client
+				oob.ServerURL = os.Getenv("TANDEMSEC_OOB_SERVER")
+				oob.DisableHttpFallback = true
+			}
+		}
+		opts = append(opts, nucleilib.WithInteractshOptions(nucleilib.InteractshOpts(*oob)))
+	}
 
 	switch {
 	case len(o.Templates) > 0:
@@ -291,9 +353,7 @@ func buildSDKOptions(o Options) []nucleilib.NucleiSDKOptions {
 	}
 
 	opts = append(opts, nucleilib.WithVerbosity(nucleilib.VerbosityOptions{
-		Silent:  o.Silent,
-		Verbose: o.Verbose,
-		Debug:   o.Debug,
+		Silent: true,
 	}))
 
 	if o.NoInteractsh || o.InteractshServer != "" || o.InteractshToken != "" {

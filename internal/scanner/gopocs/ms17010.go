@@ -27,7 +27,7 @@ var (
 // STATUS_INSUFF_SERVER_RESOURCES (0xC0000205) marks the host vulnerable. No
 // credentials — a pure protocol probe, so it lives outside the Cracker path.
 func probeMS17010(ctx context.Context, host string, port int, timeout time.Duration) (*types.Finding, error) {
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), timeout)
+	conn, err := dialNative(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)), timeout)
 	if err != nil {
 		return nil, err
 	}

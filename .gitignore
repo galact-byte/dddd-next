@@ -79,3 +79,13 @@ output/
 /docs/RESEARCH_*.md
 /docs/ARCHITECTURE.md
 /CHANGES.md
+
+# 本地扫描 SDK 补丁保留完整上游源码及测试资源
+!/third_party/fingerprintx/**
+!/third_party/nuclei/**
+
+# 上游副本中的 AI 工具配置不参与构建，也不入库
+/third_party/**/CLAUDE.md
+/third_party/**/GEMINI.md
+/third_party/**/AGENTS.md
+/third_party/**/.omc/

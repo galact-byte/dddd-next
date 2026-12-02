@@ -28,6 +28,10 @@ const appName = "dddd-next"
 var appVersion = "0.1.56"
 
 func main() {
+	// Executor children must not load user dotenv/config or enter the pipeline.
+	if len(os.Args) > 1 && os.Args[1] == "probe-syn" {
+		os.Exit(runSYNProbe(os.Args[2:]))
+	}
 	loadDotEnv()
 	os.Exit(runCLI(os.Args))
 }
@@ -47,6 +51,8 @@ func runCLI(args []string) int {
 			return runBinaryUpdate(args[2:])
 		case "doctor":
 			return runDoctor(args[2:])
+		case "probe-syn":
+			return runSYNProbe(args[2:])
 		}
 	}
 	return runScan(args)
@@ -280,6 +286,7 @@ func printHelp() {
 
 代理：
   -proxy <URL>                       扫描使用的 HTTP/SOCKS5 代理
+  -no-fallback-scheme                按 URL 输入的 HTTP/HTTPS 协议探测，不自动切换
   -pt, -proxy-test                   扫描前测试代理（默认关闭）
   -ptu, -proxy-test-url <URL>         代理测试地址（默认 https://www.baidu.com）
   更新和扫描也读取 HTTP_PROXY / HTTPS_PROXY 环境变量。

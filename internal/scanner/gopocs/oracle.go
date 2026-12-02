@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"dddd-next/internal/netguard"
+
 	go_ora "github.com/sijms/go-ora/v2"
 )
 
@@ -22,6 +24,14 @@ func (oracleCracker) Try(ctx context.Context, host string, port int, cred Creden
 	for _, svc := range oracleServices {
 		dsn := go_ora.BuildUrl(host, port, svc, cred.User, cred.Pass, nil)
 		db, err := sql.Open("oracle", dsn)
+		if netguard.Enabled() {
+			if db != nil {
+				_ = db.Close()
+			}
+			connector := go_ora.NewConnector(dsn).(*go_ora.OracleConnector)
+			connector.Dialer(netguard.Dialer{Operation: "exploit"})
+			db, err = sql.OpenDB(connector), nil
+		}
 		if err != nil {
 			lastErr = err
 			continue

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"dddd-next/internal/netguard"
+
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
@@ -26,6 +28,10 @@ func (mongodbCracker) Try(ctx context.Context, host string, port int, cred Crede
 			Username:   cred.User,
 			Password:   cred.Pass,
 		})
+
+	if netguard.Enabled() {
+		opts.SetDialer(netguard.Dialer{Operation: "exploit"})
+	}
 
 	ctx2, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

@@ -37,7 +37,7 @@ func probeNetBIOS(ctx context.Context, host string, port int, timeout time.Durat
 		sessionReq = append(sessionReq, []byte("\x00 EOENEBFACACACACACACACACACACACACA\x00")...)
 	}
 
-	conn, derr := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), timeout)
+	conn, derr := dialNative(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)), timeout)
 	if derr == nil {
 		defer conn.Close()
 		_ = conn.SetDeadline(time.Now().Add(timeout))
@@ -65,7 +65,7 @@ func probeNetBIOS(ctx context.Context, host string, port int, timeout time.Durat
 // table. Returns a zero netbiosInfo on any failure (best-effort).
 func nbnsName(host string, timeout time.Duration) netbiosInfo {
 	query := []byte{102, 102, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 32, 67, 75, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 0, 0, 33, 0, 1}
-	conn, err := net.DialTimeout("udp", net.JoinHostPort(host, "137"), timeout)
+	conn, err := dialNative(context.Background(), "udp", net.JoinHostPort(host, "137"), timeout)
 	if err != nil {
 		return netbiosInfo{}
 	}

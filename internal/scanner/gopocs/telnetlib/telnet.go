@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"dddd-next/internal/netguard"
 )
 
 // Telnet protocol bytes (RFC 854). Only the subset the negotiation logic
@@ -73,7 +75,7 @@ func (c *Client) Close() {
 // negotiation while accumulating display text. The 3s settle wait lets the
 // server finish sending its banner/prompt before MakeServerType inspects it.
 func (c *Client) Connect() error {
-	conn, err := net.DialTimeout("tcp", c.Netloc(), c.dialTimeout)
+	conn, err := (netguard.Dialer{Operation: "exploit"}).DialTimeout("tcp", c.Netloc(), c.dialTimeout)
 	if err != nil {
 		return err
 	}

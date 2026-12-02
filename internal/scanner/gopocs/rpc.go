@@ -38,8 +38,7 @@ func probeRPC(ctx context.Context, host string, port int, timeout time.Duration)
 
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 
-	dialer := net.Dialer{Timeout: timeout}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	conn, err := dialNative(ctx, "tcp", addr, timeout)
 	if err != nil {
 		return nil, err
 	}
