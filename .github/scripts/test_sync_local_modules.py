@@ -6,7 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from sync_httpx import check_version, sync_httpx
+import sync_local_modules as sync
+from sync_local_modules import check_version, sync_module as sync_httpx
 
 MODULE = "github.com/projectdiscovery/httpx"
 CHECKSUM = "h1:" + "A" * 43 + "="
@@ -126,7 +127,7 @@ class SyncHttpxTests(unittest.TestCase):
 
     def test_manifest_write_failure_rolls_back_source_replacement(self):
         before = self.snapshot()
-        with patch("sync_httpx.os.replace", side_effect=OSError("disk write failed")):
+        with patch("sync_local_modules.os.replace", side_effect=OSError("disk write failed")):
             with self.assertRaisesRegex(OSError, "disk write failed"):
                 sync_httpx(self.repo, self.source, "v1.10.0", CHECKSUM)
         self.assertEqual(self.snapshot(), before)
@@ -142,7 +143,7 @@ class SyncHttpxTests(unittest.TestCase):
                 raise PermissionError("temporary directory lock")
             return original_rename(path, target)
 
-        with patch("sync_httpx.WINDOWS", True), patch("sync_httpx.Path.rename", new=deny_first_move):
+        with patch("sync_local_modules.WINDOWS", True), patch("sync_local_modules.Path.rename", new=deny_first_move):
             self.assertTrue(sync_httpx(self.repo, self.source, "v1.10.0", CHECKSUM))
         self.assertEqual(json.loads(self.record.read_text())["version"], "v1.10.0")
         self.assertEqual((self.vendor / "runner/page.html").read_text(), "embedded resource\n")
@@ -156,7 +157,7 @@ class SyncHttpxTests(unittest.TestCase):
                 raise OSError("source installation failed")
             return original_rename(path, target)
 
-        with patch("sync_httpx.Path.rename", new=reject_install):
+        with patch("sync_local_modules.Path.rename", new=reject_install):
             with self.assertRaisesRegex(OSError, "source installation failed"):
                 sync_httpx(self.repo, self.source, "v1.10.0", CHECKSUM)
         self.assertEqual(self.snapshot(), before)
@@ -169,7 +170,7 @@ class SyncHttpxTests(unittest.TestCase):
                 raise OSError("directory temporarily unavailable")
             return original_rename(path, target)
 
-        with patch("sync_httpx.Path.rename", new=reject_install_and_restore):
+        with patch("sync_local_modules.Path.rename", new=reject_install_and_restore):
             with self.assertRaises(OSError):
                 sync_httpx(self.repo, self.source, "v1.10.0", CHECKSUM)
         saved = list((self.repo / "third_party").glob(".httpx-sync-*/previous/old.txt"))
@@ -190,6 +191,78 @@ class SyncHttpxTests(unittest.TestCase):
             check_version(self.repo)
         self.set_required("v1.9.0")
         check_version(self.repo)
+
+
+class LocalModuleTests(unittest.TestCase):
+    def fixture(self, name, module, major, entry, license_file):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        repo = Path(temp.name) / "repo"
+        vendor = repo / "third_party" / name
+        source = Path(temp.name) / "upstream"
+        version = f"v{major}.10.0"
+        previous = f"v{major}.9.0"
+        patch_name = f"{name}-ratelimiter.patch" if name == "httpx" else f"{name}-controlled-network.patch"
+        prefix = "a/" if name == "httpx" else f"a/third_party/{name}/"
+        for folder, content in ((vendor, "patched\n"), (source, "original\n")):
+            (folder / entry).parent.mkdir(parents=True, exist_ok=True)
+            (folder / entry).write_text(content, encoding="utf-8")
+            (folder / "go.mod").write_text(f"module {module}\n", encoding="utf-8")
+            (folder / license_file).write_text("license\n", encoding="utf-8")
+        (repo / "go.mod").write_text(
+            f"module fixture\nrequire {module} {previous}\nreplace {module} => ./third_party/{name}\n", encoding="utf-8")
+        record = repo / "third_party" / f"{name}-upstream.json"
+        record.write_text(json.dumps({"module": module, "version": previous, "sum": CHECKSUM}), encoding="utf-8")
+        (repo / "third_party" / patch_name).write_text(
+            f"--- {prefix}{entry}\n+++ {prefix.replace('a/', 'b/', 1)}{entry}\n"
+            "@@ -1 +1 @@\n-original\n+patched\n", encoding="utf-8", newline="\n")
+        return repo, vendor, source, version
+
+    CASES = (
+        ("httpx", MODULE, 1, "runner/runner.go", "LICENSE.md"),
+        ("fingerprintx", "github.com/praetorian-inc/fingerprintx", 1, "pkg/scan/scan_api.go", "LICENSE"),
+        ("nuclei", "github.com/projectdiscovery/nuclei/v3", 3, "lib/sdk.go", "LICENSE.md"),
+        ("gokrb5", "github.com/jcmturner/gokrb5/v8", 8, "client/client.go", "LICENSE"),
+        ("retryabledns", "github.com/projectdiscovery/retryabledns", 1, "client.go", "LICENSE.md"),
+    )
+
+    def test_every_local_module_checks_identity_replace_license_and_patch(self):
+        for case in self.CASES:
+            with self.subTest(module=case[0]):
+                repo, vendor, _, _ = self.fixture(*case)
+                sync.check_source(repo, case[0])
+                (vendor / case[3]).write_text("patch was lost\n", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "patch"):
+                    sync.check_source(repo, case[0])
+
+    def test_every_local_module_syncs_with_correct_patch_path_depth(self):
+        for case in self.CASES:
+            with self.subTest(module=case[0]):
+                repo, vendor, source, version = self.fixture(*case)
+                manifest = repo / "go.mod"
+                manifest.write_text(manifest.read_text().replace(f"v{case[2]}.9.0", version), encoding="utf-8")
+                self.assertTrue(sync.sync_module(repo, source, version, CHECKSUM, case[0]))
+                self.assertEqual((vendor / case[3]).read_text(), "patched\n")
+                sync.check_source(repo, case[0])
+
+    def test_invalid_source_identity_license_and_replace_fail_without_writes(self):
+        for target in ("identity", "license", "replace", "version"):
+            with self.subTest(target=target):
+                case = self.CASES[2]
+                repo, vendor, _, _ = self.fixture(*case)
+                if target == "identity":
+                    (vendor / "go.mod").write_text("module wrong/module\n", encoding="utf-8")
+                elif target == "license":
+                    (vendor / case[4]).unlink()
+                else:
+                    manifest = repo / "go.mod"
+                    manifest.write_text(manifest.read_text().replace(
+                        "./third_party/nuclei" if target == "replace" else "v3.9.0",
+                        "./other" if target == "replace" else "v3.10.0"), encoding="utf-8")
+                before = {str(p): p.read_bytes() for p in repo.rglob("*") if p.is_file()}
+                with self.assertRaises(ValueError):
+                    sync.check_source(repo, "nuclei")
+                self.assertEqual(before, {str(p): p.read_bytes() for p in repo.rglob("*") if p.is_file()})
 
 
 if __name__ == "__main__":

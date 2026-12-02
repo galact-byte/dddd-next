@@ -13,5 +13,7 @@
 *.csv text eol=lf
 *.json text eol=lf
 
+/.github/scripts/*.sh text eol=lf
+
 /third_party/httpx/** text=auto eol=lf
-/third_party/httpx-ratelimiter.patch text eol=lf -whitespace
+/third_party/*.patch text eol=lf -whitespace

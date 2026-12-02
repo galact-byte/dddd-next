@@ -5,9 +5,8 @@ on:
     paths:
       - go.mod
       - go.sum
-      - third_party/httpx/**
-      - third_party/httpx-upstream.json
-      - third_party/httpx-ratelimiter.patch
+      - third_party/**
+      - .gitattributes
       - .github/scripts/**
       - .github/dependabot.yml
       - .github/workflows/dependency-check.yml
@@ -45,16 +44,19 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
 
-      - name: Verify httpx source matches required version
+      - name: Verify all local module sources and patches
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python3 .github/scripts/sync_httpx.py --check
+        run: python3 .github/scripts/sync_local_modules.py --check
 
       - name: Verify modules
         run: go mod verify
 
       - name: Test
         run: go test -mod=readonly -trimpath ./...
+
+      - name: Test nested module regressions
+        run: bash .github/scripts/test-local-modules.sh
 
       - name: Build
         run: go build -mod=readonly -trimpath -o "$RUNNER_TEMP/dddd" ./cmd/dddd

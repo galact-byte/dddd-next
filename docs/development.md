@@ -19,13 +19,17 @@ go build -o dddd.exe ./cmd/dddd
 go test ./...
 go test -race ./...
 go vet ./...
+
+# 本地替换模块的来源、补丁与嵌套模块聚焦回归
+python3 .github/scripts/sync_local_modules.py --check
+bash .github/scripts/test-local-modules.sh
 ```
 
 构建后的帮助入口为 `dddd help`；使用方式和配置目录见[使用指南](usage.md)。
 
-`httpx` 通过 `go.mod` 的相对路径替换使用 `third_party/httpx/`，修复运行中限速器被按值复制的数据竞争。源码构建需保留该目录，无须额外安装。来源、许可证、补丁与升级方法见[第三方依赖维护说明](../third_party/README.md)，当前源码版本以[来源记录](../third_party/httpx-upstream.json)为准。
+`go.mod` 通过相对路径替换使用 `third_party/` 下的 httpx、fingerprintx、Nuclei、gokrb5 和 retryabledns 完整源码，分别保留限速器与受控拨号相关补丁。源码构建需保留五份目录，无须额外安装。来源、许可证、补丁、统一检查及升级方法见[第三方依赖维护说明](../third_party/README.md)。
 
-Dependabot 每周集中检查根模块及本地 httpx 模块的 Go 依赖。httpx 版本变化时，自动化先同步完整上游源码、保留补丁并完成测试，再提交回同一依赖 PR；补丁冲突或兼容性检查失败会中止。依赖 PR 仍需审阅，不自动合并或发版；通过验证的升级可单独发布维护版本，也可随功能或修复版本一并交付，由维护者决定。
+Dependabot 每周集中检查根模块及五份本地模块的 Go 依赖。根模块要求版本变化时，自动化同步完整上游源码、保留补丁并完成测试，再提交回同一依赖 PR；补丁冲突或兼容性检查失败会中止。根模块的 `go test ./...` 不包含嵌套模块自身的测试，因此另设上述聚焦回归入口。依赖 PR 仍需审阅，不自动合并或发版；正式版本由维护者决定。
 
 依赖升级还需满足当前工具链和 `CGO_ENABLED=0` 构建要求：naabu 保留 v2.6.1，grdp 的替换目标保留 v1.0.3。fingerprintx 保留 v1.1.15；v1.1.16 起包含 MongoDB 探测，v1.1.19 在本地回归中会先执行该探测，耗尽非标准端口 HTTP 识别的 10 秒取消期限。go-rod 所用的 fetchup、got，goimpacket 所用的 go-msrpc、adauth，以及 tlsx 所用的 zcrypto 与相关 ProjectDiscovery 基础库存在接口约束，应分别作为兼容组合升级并验证，不要只提高单个模块版本。当前 goimpacket 使用 go-msrpc v1.2.12 的 Kerberos 接口，不能直接搭配 v1.6.4；adauth v0.5.4 会引入后者，暂保留 `go.mod` 中的伪版本。
 
@@ -62,7 +66,7 @@ dddd-next/
 │   ├── reporter/                # TXT / JSON / HTML 报告及资产 CSV
 │   ├── audit/                   # 审计日志
 │   └── updater/                 # 程序本体及 Nuclei 模板更新
-├── third_party/httpx/           # httpx 最小并发修复及完整上游模块源码
+├── third_party/                 # 五份完整上游模块源码、来源记录及本地补丁
 ├── pkg/fingerdsl/               # 指纹表达式 DSL
 ├── configs/
 │   ├── fingers/                # 编译进程序的基础指纹库
@@ -81,7 +85,7 @@ dddd-next/
 
 | 维度 | 原 dddd | dddd-next |
 | --- | --- | --- |
-| 依赖管理 | `lib/` 内嵌修改后的依赖 | Go modules 为主；`replace` 处理 grdp 及本地 httpx 最小补丁 |
+| 依赖管理 | `lib/` 内嵌修改后的依赖 | Go modules 为主；`replace` 处理 grdp 及五份本地补丁模块 |
 | Nuclei | v3.1.8 | 当前依赖 v3.11.1，官方模板独立更新 |
 | 项目结构 | common / lib / gopocs 等平铺模块 | cmd / internal / pkg 分层 |
 | 配置与流程 | 全局配置变量 | 标准库 CLI flag、配置传递和 context 取消 |

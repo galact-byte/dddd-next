@@ -5,42 +5,27 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"net"
-	"os"
 	"time"
 )
 
 // ProbeSYN asks the task executor to perform one host's bounded port batch.
 // The scanner process never acquires raw sockets in controlled mode.
 func ProbeSYN(ctx context.Context, host, ports string, rate int) ([]int, error) {
-	endpoint, token := os.Getenv("TANDEMSEC_SCAN_GATE"), os.Getenv("TANDEMSEC_SCAN_TOKEN")
-	gateway, _, err := net.SplitHostPort(endpoint)
-	ip := net.ParseIP(gateway)
-	if err != nil || ip == nil || !ip.IsLoopback() || len(token) < 32 || host == "" || len(ports) > 3000 || ports == "" || rate < 1 {
+	endpoint, token, err := relayConfiguration()
+	if err != nil || host == "" || len(ports) > 3000 || ports == "" || rate < 1 {
 		return nil, ErrDenied
 	}
 	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
-	connection, err := (&net.Dialer{}).DialContext(ctx, "tcp", endpoint)
+	connection, stop, err := connectRelay(ctx, endpoint)
 	if err != nil {
 		return nil, err
 	}
 	defer connection.Close()
-	deadline, _ := ctx.Deadline()
-	if err := connection.SetDeadline(deadline); err != nil {
-		return nil, err
-	}
-	stop := context.AfterFunc(ctx, func() { _ = connection.Close() })
 	defer stop()
-	request := struct {
-		Token     string `json:"token"`
-		Operation string `json:"operation"`
-		Network   string `json:"network"`
-		Host      string `json:"host"`
-		Port      int    `json:"port"`
-		Ports     string `json:"ports"`
-		Rate      int    `json:"rate"`
-	}{token, "active_scan", "syn", host, 0, ports, rate}
+	request := relayRequest{
+		Token: token, Operation: "active_scan", Network: "syn", Host: host, Ports: ports, Rate: rate,
+	}
 	if err := json.NewEncoder(connection).Encode(request); err != nil {
 		return nil, err
 	}
