@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -166,6 +167,93 @@ http:
 	if err != nil || !strings.Contains(string(html), "ci-smoke-positive") {
 		t.Fatalf("HTML report missing positive finding: %v", err)
 	}
+	t.Run("finding-details", func(t *testing.T) {
+		// Exercise the embedded XXL-JOB template, not a synthetic login matcher.
+		xxl, err := os.ReadFile(filepath.Join(binDir, "configs", "pocs", "legacy", "xxljob-default-login.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(templates, "http", "xxljob-default-login.yaml"), xxl, 0600); err != nil {
+			t.Fatal(err)
+		}
+		nacos := `id: ci-details-nacos
+info:
+  name: Local Nacos result fixture
+  author: dddd-next
+  severity: high
+  tags: nacos
+http:
+  - method: GET
+    path: ["{{BaseURL}}/nacos-fixture"]
+    matchers:
+      - type: word
+        words: ["nacos-local-positive"]
+`
+		if err := os.WriteFile(filepath.Join(templates, "http", "ci-details-nacos.yaml"), []byte(nacos), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var acceptLogin atomic.Bool
+		details := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/xxl-job-admin/login", "/login":
+				_ = r.ParseForm()
+				w.Header().Set("Content-Type", "application/json")
+				if acceptLogin.Load() && r.Form.Get("userName") == "admin" && r.Form.Get("password") == "123456" {
+					w.Header().Set("Set-Cookie", "XXL_JOB_LOGIN_IDENTITY=local-fixture")
+					fmt.Fprint(w, `{"code":200,"msg":"","content":"success"}`)
+				} else {
+					fmt.Fprint(w, `{"code":500,"msg":"invalid login"}`)
+				}
+			case "/nacos/v1/console/server/state":
+				fmt.Fprint(w, `{"version": "2.2.0.1"}`)
+			case "/nacos-fixture":
+				fmt.Fprint(w, "nacos-local-positive")
+			default:
+				fmt.Fprint(w, "<title>Local result fixture</title>")
+			}
+		}))
+		defer details.Close()
+		for _, positive := range []bool{true, false} {
+			acceptLogin.Store(positive)
+			name := fmt.Sprintf("details-%v.json", positive)
+			output := run(0, "-t", details.URL, "-no-dir", "-poc", "xxljob-default-login,ci-details-nacos", "-nt", templates,
+				"-ni", "-o", name, "-ot", "json", "-ho", "")
+			credential := `username="admin" password="123456"`
+			if strings.Contains(output, credential) != positive || !strings.Contains(output, `nacos_version="2.2.0.1"`) {
+				t.Fatalf("unexpected terminal details (positive=%v):\n%s", positive, output)
+			}
+			paths, err := filepath.Glob(filepath.Join(workDir, "output", "*", name))
+			if err != nil || len(paths) != 1 {
+				t.Fatalf("detail reports: %v, %v", paths, err)
+			}
+			data, err := os.ReadFile(paths[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			loginFound, versionFound := false, false
+			for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+				var record struct {
+					Kind    string
+					Finding types.Finding
+				}
+				if err := json.Unmarshal([]byte(line), &record); err != nil {
+					t.Fatal(err)
+				}
+				if record.Kind != "finding" {
+					continue
+				}
+				if record.Finding.ID == "xxljob-default-login" {
+					loginFound = strings.Contains(record.Finding.Detail, credential)
+				}
+				if record.Finding.ID == "ci-details-nacos" {
+					versionFound = strings.Contains(record.Finding.Detail, `nacos_version="2.2.0.1"`)
+				}
+			}
+			if loginFound != positive || !versionFound {
+				t.Fatalf("unexpected report details: %s", data)
+			}
+		}
+	})
 	privateIgnore := filepath.Join(userConfigDir, "dddd-next", "nuclei", ".nuclei-ignore")
 	privateRules := []byte("tags: [dddd-ci-smoke]\nfiles: []\n")
 	if err := os.WriteFile(privateIgnore, privateRules, 0600); err != nil {

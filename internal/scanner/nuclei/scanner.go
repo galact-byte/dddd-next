@@ -420,7 +420,7 @@ func toFinding(ev *output.ResultEvent) types.Finding {
 		Target:       pickTarget(ev),
 		Template:     ev.Template,
 		Description:  ev.Info.Description,
-		Detail:       extractedDetail(ev.ExtractedResults),
+		Detail:       findingDetail(ev),
 		References:   refs,
 		Request:      ev.Request,
 		Response:     ev.Response,

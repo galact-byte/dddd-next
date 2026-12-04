@@ -230,6 +230,12 @@ func (u *BinaryUpdater) Update(ctx context.Context) (BinaryRelease, error) {
 		return result, fmt.Errorf("update failed (original executable retained): %w", err)
 	}
 	result.Updated = true
+	if destination == target {
+		old := filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".old")
+		if err := removeExecutable(old); err != nil {
+			return result, fmt.Errorf("new executable installed, but removing old executable %s failed: %w", old, err)
+		}
+	}
 	return result, nil
 }
 
@@ -256,14 +262,8 @@ func applyRenamedBinary(binary []byte, opts selfupdate.Options, destination stri
 	if err := selfupdate.Apply(bytes.NewReader(binary), opts); err != nil {
 		return fmt.Errorf("update failed (original executable retained): %w", err)
 	}
-	if err := os.Remove(original); err != nil {
-		// Windows 无法删除仍在运行的程序，但允许将其移到旧文件路径。
-		old := filepath.Join(filepath.Dir(original), "."+filepath.Base(original)+".old")
-		_ = os.Remove(old)
-		if err := os.Rename(original, old); err != nil {
-			return fmt.Errorf("retire old executable (original executable retained): %w", err)
-		}
-		_ = os.Remove(old)
+	if err := removeExecutable(original); err != nil {
+		return fmt.Errorf("retire old executable (original executable retained): %w", err)
 	}
 	return nil
 }

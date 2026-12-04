@@ -1151,12 +1151,15 @@ func (p *Pipeline) runNucleiBatch(ctx context.Context, opts nuclei.Options, urls
 		return err
 	}
 
+	versions := newNacosVersions(p.cfg.ProxyURL, time.Duration(p.cfg.WebTimeout)*time.Second)
+	defer versions.client.CloseIdleConnections()
 	n := 0
 	for f := range findings {
 		matched++
 		if p.counts.SeenFinding(f) {
 			continue
 		}
+		f = versions.enrich(ctx, f)
 		printFinding(f)
 		if werr := p.reporter.WriteFinding(f); werr != nil {
 			warnf("report: %v\n", werr)

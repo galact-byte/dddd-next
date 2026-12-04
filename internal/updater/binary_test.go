@@ -476,6 +476,7 @@ func TestBinaryUpdateRunningExecutable(t *testing.T) {
 		blocked       bool
 	}{
 		{"custom scanner.exe", "custom scanner.exe", false},
+		{"scanner ' & 测试.exe", "scanner ' & 测试.exe", false},
 		{"dddd0.1.48.exe", "dddd0.1.49.exe", false},
 		{"dddd0.1.47.exe", "dddd0.1.49.exe", false},
 		{"dddd0.1.48.exe", "dddd0.1.49.exe", true},
@@ -483,7 +484,7 @@ func TestBinaryUpdateRunningExecutable(t *testing.T) {
 		name := tc.before
 		if tc.blocked {
 			if runtime.GOOS != "windows" {
-				continue // Unix 允许删除运行中的文件，无需移动到 .old 路径。
+				continue // Windows 读句柄可阻止删除，Unix 可删除已打开文件。
 			}
 			name += " retirement blocked"
 		}
@@ -501,13 +502,13 @@ func TestBinaryUpdateRunningExecutable(t *testing.T) {
 			f.size = len(f.payload)
 			modes := []string{"update", "probe"}
 			if tc.blocked {
-				blocker := filepath.Join(filepath.Dir(u.targetPath), "."+tc.before+".old")
-				if err := os.Mkdir(blocker, 0755); err != nil {
+				// Go opens this without FILE_SHARE_DELETE on Windows. Keep the
+				// actual executable locked rather than blocking a backup filename.
+				lock, err := os.Open(u.targetPath)
+				if err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(blocker, "occupied"), []byte("keep"), 0600); err != nil {
-					t.Fatal(err)
-				}
+				defer lock.Close()
 				modes = []string{"update-retirement-blocked", "probe-original"}
 			}
 			for _, mode := range modes {
@@ -529,9 +530,40 @@ func TestBinaryUpdateRunningExecutable(t *testing.T) {
 				if _, err := os.Lstat(filepath.Join(filepath.Dir(u.targetPath), tc.after)); !os.IsNotExist(err) {
 					t.Fatalf("failed update left new executable: %v", err)
 				}
-			} else if tc.before != tc.after {
-				if _, err := os.Lstat(u.targetPath); !os.IsNotExist(err) {
-					t.Fatalf("old executable still exists: %v", err)
+			} else {
+				// Windows cleanup waits for the updating process to exit.
+				deadline := time.Now().Add(10 * time.Second)
+				for time.Now().Before(deadline) {
+					pending := false
+					for _, path := range []string{
+						filepath.Join(filepath.Dir(u.targetPath), "."+tc.before+".old"),
+						u.targetPath,
+					} {
+						if path == u.targetPath && tc.before == tc.after {
+							continue
+						}
+						if _, err := os.Lstat(path); !os.IsNotExist(err) {
+							pending = true
+						}
+					}
+					if !pending {
+						break
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+				if tc.before != tc.after {
+					if _, err := os.Lstat(u.targetPath); !os.IsNotExist(err) {
+						t.Fatalf("old executable still exists: %v", err)
+					}
+				}
+				entries, err := os.ReadDir(filepath.Dir(u.targetPath))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, entry := range entries {
+					if strings.HasSuffix(entry.Name(), ".old") || strings.HasSuffix(entry.Name(), ".new") {
+						t.Errorf("successful update left temporary executable: %s", entry.Name())
+					}
 				}
 			}
 		})

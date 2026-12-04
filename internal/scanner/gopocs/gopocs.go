@@ -112,11 +112,13 @@ func New(opts Options) *Engine {
 			"telnet":     telnetCracker{},
 		},
 		probes: map[string]ProbeFunc{
+			"ftp":       probeFTP,
 			"smb":       probeMS17010,
 			"memcached": probeMemcached,
 			"adb":       probeADB,
 			"jdwp":      probeJDWP,
 			"telnet":    probeTelnet,
+			"redis":     probeRedis,
 			"netbios":   probeNetBIOS,
 			"rpc":       probeRPC,
 		},
@@ -255,6 +257,11 @@ func (e *Engine) handleEndpoint(ctx context.Context, j job, creds []Credential, 
 			case <-ctx.Done():
 				return
 			}
+			for _, tag := range f.Tags {
+				if tag == "unauthorized" {
+					return
+				}
+			}
 		} else if perr != nil {
 			fmt.Printf("[!] gopocs: %s probe on %s:%d: %v\n", j.service, j.ep.Host, j.ep.Port, perr)
 		}
@@ -293,6 +300,9 @@ func (e *Engine) bruteEndpoint(ctx context.Context, j job, creds []Credential, t
 }
 
 func (e *Engine) toFinding(j job, cred Credential) types.Finding {
+	if j.service == "ftp" && strings.EqualFold(cred.User, "anonymous") {
+		return ftpAnonymousFinding(j.ep.Host, j.ep.Port)
+	}
 	login := cred.Pass
 	if cred.User != "" {
 		login = cred.User + ":" + cred.Pass
