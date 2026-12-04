@@ -1,96 +1,62 @@
 name: Bug 报告
-description: 程序异常、检测误报或漏报，以及文档错误与缺漏
+description: 报告程序异常、检测误报或漏报
 title: "[Bug] "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        提交前请先搜索现有 issue，确认问题尚未被报告。程序问题请尽量用最新 [Release](https://github.com/galact-byte/dddd-next/releases/latest) 复现；文档问题请提供当前 README 或使用指南的链接及错误位置，无需运行程序。
-
-  - type: dropdown
-    id: kind
-    attributes:
-      label: 问题类型
-      options:
-        - 程序异常（崩溃、报错或流程不符合预期）
-        - 检测误报（指纹、POC 或路径判定有误）
-        - 检测漏报（应识别的产品或漏洞未报告）
-        - 文档错误或缺漏
-        - 其他问题
-    validations:
-      required: true
-
-  - type: checkboxes
-    id: preflight
-    attributes:
-      label: 提交前确认
-      options:
-        - label: 程序问题已在最新 Release 复现；文档问题已核对当前 README 或指南
-          required: true
-        - label: 已搜索现有 issue，没有重复报告
-          required: true
+        请先搜索[现有 Issue](https://github.com/galact-byte/dddd-next/issues)。如方便，请在最新 [Release](https://github.com/galact-byte/dddd-next/releases/latest) 上复现；无法升级时，请说明当前版本和限制。
+        命令、日志和附件请先脱敏，勿包含密码、API Key、Cookie 或敏感目标。文档问题请使用[文档反馈](https://github.com/galact-byte/dddd-next/issues/new?template=documentation.yml)。
 
   - type: input
     id: version
     attributes:
-      label: 版本
-      description: 程序问题填写 `dddd version` 的输出；文档问题可填「不适用」。
-      placeholder: dddd-next v0.1.50
+      label: 程序版本
+      description: 填写 `dddd version` 的输出；自行编译时请附提交号。
     validations:
       required: true
 
-  - type: dropdown
-    id: platform
+  - type: input
+    id: environment
     attributes:
-      label: 运行平台
-      options:
-        - Windows amd64
-        - Linux amd64
-        - Linux arm64
-        - macOS arm64（Apple Silicon）
-        - 自行编译
-        - 不适用（文档问题）
+      label: 运行环境
+      description: 操作系统版本和架构；自行编译时请补充 Go 版本。
+      placeholder: Windows 11 amd64；或 Ubuntu 24.04 arm64
     validations:
       required: true
 
   - type: textarea
-    id: command
+    id: reproduce
     attributes:
-      label: 复现命令或文档位置
-      description: 程序或检测问题填写完整命令行，保留端口范围、`-poc` / `-tags` / `-full` 等筛选参数；文档问题填写页面链接及错误位置。请删除凭证和敏感目标后再粘贴。
-      placeholder: ./dddd -t 192.168.1.1 -p 80,443；或 README「配置须知」的链接和问题描述
-    validations:
-      required: true
-
-  - type: textarea
-    id: expected
-    attributes:
-      label: 预期行为或正确说明
+      label: 复现步骤
+      description: 提供完整命令和必要步骤，保留影响结果的端口、代理及筛选参数。使用自定义配置时，请附最小配置片段。
+      placeholder: |
+        1. 执行命令：./dddd -t 127.0.0.1 -p 80,443
+        2. ……
     validations:
       required: true
 
   - type: textarea
     id: actual
     attributes:
-      label: 实际行为或现有说明
-      description: 报错信息、异常输出、截图或有误的原文。误报 / 漏报请补充能说明判定问题的关键响应或产品特征；注意脱敏，日志请去掉无关行。
+      label: 实际行为
+      description: 实际发生了什么？请附关键报错或日志，优先粘贴文本，也可以上传截图或附件。
     validations:
       required: true
 
   - type: textarea
-    id: detection_details
+    id: expected
     attributes:
-      label: 检测信息（仅误报 / 漏报时填写）
-      description: 请填写指纹名或 POC ID、模板来源（官方 / 内置 legacy / 自定义）及版本；可使用 `dddd update` 显示的提交号。自定义指纹也请说明来源，不知道的项可填「未知」。
-      placeholder: POC ID：……；模板来源：官方 nuclei-templates；模板版本：……
+      label: 预期行为
+      description: 你期望得到什么结果？误报或漏报请提供能支持判断的产品特征、关键响应等依据。
     validations:
-      required: false
+      required: true
 
   - type: textarea
     id: context
     attributes:
-      label: 补充信息
-      description: 例如代理配置、自定义配置目录、`-no-poc` / `-full` 等开关、是否使用测绘语句、复现频率。
+      label: 补充信息（可选）
+      description: 误报或漏报请补充指纹名或 POC ID、规则来源（官方 / 内置 legacy / 自定义）及版本，模板提交号可从 `dddd update` 的输出中获取，不知道的项可填「未知」。也可补充复现频率、代理或网络环境等信息。
     validations:
       required: false

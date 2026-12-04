@@ -1,0 +1,35 @@
+name: 文档反馈
+description: 报告 README、使用指南、迁移指南或命令行帮助中的错误与缺漏
+title: "[Docs] "
+labels: ["documentation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先搜索[现有 Issue](https://github.com/galact-byte/dddd-next/issues)，并核对当前文档。反馈文档问题无需运行程序或填写运行环境。
+        引用命令、截图或配置时，请先脱敏，勿包含凭证或敏感目标。
+
+  - type: textarea
+    id: location
+    attributes:
+      label: 文档位置
+      description: 页面链接和章节标题，或命令行帮助中的具体位置；旧版文档请注明版本。
+      placeholder: README「快速开始」；或 `dddd -h` 中的某个参数说明
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 问题描述
+      description: 哪段内容有误、缺漏或不清楚？可以引用原文，并说明实际遇到的困惑。
+    validations:
+      required: true
+
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: 修改建议（可选）
+      description: 如有建议的写法、正确示例或参考资料，请在这里补充；不确定如何修改也可以直接提交。
+    validations:
+      required: false

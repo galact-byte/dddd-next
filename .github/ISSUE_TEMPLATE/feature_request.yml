@@ -6,13 +6,13 @@ body:
   - type: markdown
     attributes:
       value: |
-        提交前请先搜索现有 issue，并确认 [README](https://github.com/galact-byte/dddd-next#readme) 和[使用指南](https://github.com/galact-byte/dddd-next/blob/main/docs/usage.md)中没有现成做法。
+        请先搜索[现有 Issue](https://github.com/galact-byte/dddd-next/issues)，并查看[使用指南](https://github.com/galact-byte/dddd-next/blob/main/docs/usage.md)，确认没有现成做法。已有相同建议时，可以在原 Issue 补充使用场景。
 
   - type: textarea
     id: problem
     attributes:
       label: 使用场景
-      description: 你遇到的具体限制或不便，以及它出现的场景；先描述问题，不必急于给实现方案。
+      description: 你在什么情况下遇到了什么限制？请描述实际任务和目前的不便。
     validations:
       required: true
 
@@ -20,41 +20,22 @@ body:
     id: proposal
     attributes:
       label: 期望的方案
-      description: 希望增加的参数、开关、输出格式或行为变化，越具体越好。
+      description: 希望程序如何工作？可以提供预期的命令或输出示例，不必给出技术实现。
     validations:
       required: true
 
   - type: textarea
     id: alternatives
     attributes:
-      label: 现有替代方案
-      description: 目前如何绕过这个限制；没有可以写「无」。
+      label: 替代方案（可选）
+      description: 目前使用的变通方法，或考虑过的其他方案。
     validations:
       required: false
 
-  - type: dropdown
-    id: area
+  - type: textarea
+    id: references
     attributes:
-      label: 相关模块
-      description: 可多选。
-      multiple: true
-      options:
-        - 目标输入与端口扫描
-        - 指纹识别
-        - Nuclei / GoPoC / Shiro 检测
-        - 测绘接口（FOFA / Hunter / Quake）
-        - 输出与报告
-        - 代理与网络配置
-        - 模板与本体更新
-        - 命令行帮助与文档
-        - 其他
+      label: 参考资料（可选）
+      description: 同类工具的用法、相关文档、截图或其他有助于理解需求的资料。请先脱敏，勿包含凭证或敏感目标。
     validations:
-      required: true
-
-  - type: checkboxes
-    id: contribute
-    attributes:
-      label: 是否愿意提交 PR
-      options:
-        - label: 愿意自行实现该功能
-          required: false
+      required: false

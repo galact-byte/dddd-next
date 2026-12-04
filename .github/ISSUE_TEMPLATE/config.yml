@@ -9,6 +9,3 @@ contact_links:
   - name: 最新版本与发布说明
     url: https://github.com/galact-byte/dddd-next/releases/latest
     about: 确认问题是否已在新版本修复，或作为升级前的改动参考
-  - name: 文档有误或需要补充
-    url: https://github.com/galact-byte/dddd-next/issues/new?template=bug_report.yml
-    about: 通过 Bug 表单反馈文档错误、缺漏或描述不清，也欢迎直接提 PR

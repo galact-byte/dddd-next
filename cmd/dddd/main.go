@@ -232,6 +232,7 @@ func printHelp() {
   -st, -scan-type <tcp|syn>           TCP connect（默认）或 SYN；Windows SYN 需要 Npcap/管理员权限
   -sst, -syn-scan-threads <数量>      SYN 发包速率（默认 10000）
   -p, -port <端口>                   如 "80,443,8000-8100" 或 "all"；默认精选端口集
+  -pf, -portf <文件>                 从文件读取端口；每行端口、逗号列表或区间，与 -p 互斥
   -np, -no-port <端口>               排除端口，逗号分隔
   -pmc, -ports-max-count <数量>       单 IP 开放端口超量告警阈值，保留全部结果（默认 300，0 关闭告警）
   -fwr, -firewall-run-len <数量>      连续开放端口段告警阈值，保留全部结果（默认 100，0 关闭告警）

@@ -59,6 +59,19 @@ func TestPriorityBinarySmoke(t *testing.T) {
 		t.Logf("args=%v exit=%d\n%s", args, code, output)
 		return string(output)
 	}
+	portsFile := filepath.Join(root, "ports.txt")
+	if err := os.WriteFile(portsFile, []byte("80\n65536\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if text := run(2, "-t", "127.0.0.1", "-pf", portsFile); !strings.Contains(text, "line 2") {
+		t.Fatalf("missing port file line diagnostic: %s", text)
+	}
+	if _, err := os.Stat(filepath.Join(root, "output")); !os.IsNotExist(err) {
+		t.Fatalf("invalid port file created output before validation: %v", err)
+	}
+	if text := run(2, "-t", "127.0.0.1", "-p", "80", "-portf", portsFile); !strings.Contains(text, "cannot combine") {
+		t.Fatalf("missing port selection conflict: %s", text)
+	}
 	configDir := filepath.Join(root, "rules")
 	template := filepath.Join(configDir, "pocs", "legacy", "demo.yaml")
 	files := map[string]string{
@@ -101,7 +114,10 @@ http:
 	}))
 	defer server.Close()
 	port := server.Listener.Addr().(*net.TCPAddr).Port
-	output := run(0, "-t", "127.0.0.1", "-p", strconv.Itoa(port), "-Pn", "-no-poc", "-no-dir", "-nhb", "-ns", "-csv", "assets.csv", "-o", "result.json", "-ot", "json", "-ho", "")
+	if err := os.WriteFile(portsFile, []byte(fmt.Sprintf("\ufeff# local fixture\r\n%d\r\n%d\r\n", port, port)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	output := run(0, "-t", "127.0.0.1", "-pf", portsFile, "-Pn", "-no-poc", "-no-dir", "-nhb", "-ns", "-csv", "assets.csv", "-o", "result.json", "-ot", "json", "-ho", "")
 	for _, stage := range []string{"TCP 端口扫描", "服务识别", "HTTP 探测", "1/1"} {
 		if !strings.Contains(output, stage) {
 			t.Fatalf("missing progress %q\n%s", stage, output)

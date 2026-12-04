@@ -2,12 +2,43 @@ package app
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
 	"dddd-next/internal/config"
 	"dddd-next/internal/discovery/portscan"
 )
+
+func TestPortFileSelectionSharedAcrossTCPAndSYN(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ports.txt")
+	if err := os.WriteFile(path, []byte("443,80\n8080-8082\n80\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		exclude string
+		want    []int
+		syn     string
+	}{
+		{"443,8081", []int{80, 8080, 8082}, "80,8080,8082"},
+		{"80,443,8080-8082", []int{}, ""},
+	} {
+		cfg, err := config.ParseArgs([]string{"dddd", "-t", "127.0.0.1", "-pf", path, "-np", tc.exclude})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := &Pipeline{cfg: cfg}
+		got, err := p.scanPortList()
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Fatalf("ports=%v error=%v want=%v", got, err, tc.want)
+		}
+		spec, err := p.synPortSpec()
+		if err != nil || spec != tc.syn {
+			t.Fatalf("SYN ports=%q error=%v want=%q", spec, err, tc.syn)
+		}
+	}
+}
 
 func TestScanPortSelectionSharedAcrossTCPAndSYN(t *testing.T) {
 	for _, tc := range []struct {
