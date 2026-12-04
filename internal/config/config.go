@@ -199,6 +199,9 @@ func ParseArgs(args []string) (Config, error) {
 	fs.IntVar(&cfg.HunterMaxPages, "hunter-max-page-count", cfg.HunterMaxPages, "Hunter max page count (legacy long alias)")
 	fs.StringVar(&cfg.Ports, "p", cfg.Ports, "port spec: \"80,443,8000-8100\" or \"all\" for 1-65535")
 	fs.StringVar(&cfg.Ports, "port", cfg.Ports, "port spec (legacy long alias)")
+	var portsFile string
+	fs.StringVar(&portsFile, "pf", "", "port file: one port spec per line (cannot combine with -p)")
+	fs.StringVar(&portsFile, "portf", "", "port file (alias of -pf)")
 	fs.StringVar(&cfg.ExcludePorts, "np", cfg.ExcludePorts, "exclude ports (comma-separated)")
 	fs.StringVar(&cfg.ExcludePorts, "no-port", cfg.ExcludePorts, "exclude ports (legacy long alias)")
 	fs.IntVar(&cfg.PortsThreshold, "pmc", cfg.PortsThreshold, "warn when open ports per IP exceed this count; retain all ports (0 disables warning)")
@@ -298,9 +301,16 @@ func ParseArgs(args []string) (Config, error) {
 		return cfg, fmt.Errorf("config: parse flags: %w", err)
 	}
 
+	var portsSpecified, portsFileSpecified bool
 	fs.Visit(func(f *flag.Flag) {
 		var reason string
 		switch f.Name {
+		case "p", "port":
+			portsSpecified = true
+			return
+		case "pf", "portf":
+			portsFileSpecified = true
+			return
 		case "mp", "masscan-path":
 			reason = "当前使用内置 SYN 扫描，不会调用 masscan；使用 -st syn 选择 SYN 扫描"
 		case "acf", "api-config-file":
@@ -312,6 +322,17 @@ func ParseArgs(args []string) (Config, error) {
 		}
 		cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("-%s 已忽略：%s", f.Name, reason))
 	})
+
+	if portsFileSpecified {
+		if portsSpecified {
+			return cfg, errors.New("config: cannot combine -p/-port with -pf/-portf")
+		}
+		var err error
+		cfg.Ports, err = readPortFile(portsFile)
+		if err != nil {
+			return cfg, fmt.Errorf("config: read port file %q: %w", portsFile, err)
+		}
+	}
 
 	if useHunter || useFofa || useQuake {
 		if useFofa {

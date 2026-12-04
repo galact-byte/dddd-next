@@ -21,7 +21,7 @@ func TestHelpListsEffectiveOptionsAndAliases(t *testing.T) {
 			"-t, -target", "-o, -output", "-ot, -output-type", "-ho, -html-output",
 			"-a", "-alf, -audit-log-filename", "-sd, -subdomain",
 			"-nsb, -no-subdomain-brute", "-ns, -no-subfinder", "-proxy", "-no-fallback-scheme",
-			"-st, -scan-type", "-sst, -syn-scan-threads", "-p, -port", "-np, -no-port",
+			"-st, -scan-type", "-sst, -syn-scan-threads", "-p, -port", "-pf, -portf", "-np, -no-port",
 			"-pmc, -ports-max-count", "-fwr, -firewall-run-len", "-ping", "-tp, -tcp-ping", "-Pn", "-nip, -no-icmp-ping",
 			"-skip-cdn", "-ac, -allow-cdn", "-no-dir, -nd", "-nhb, -no-host-bind",
 			"-oip", "-ld, -local-domain", "-lpm, -low-perception-mode",
