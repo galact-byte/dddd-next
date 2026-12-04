@@ -46,10 +46,8 @@ func (d Dialer) DialContext(ctx context.Context, network, address string) (net.C
 	if !Enabled() {
 		return (&net.Dialer{}).DialContext(ctx, network, address)
 	}
-	endpoint, token := os.Getenv("TANDEMSEC_SCAN_GATE"), os.Getenv("TANDEMSEC_SCAN_TOKEN")
-	gatewayHost, _, err := net.SplitHostPort(endpoint)
-	ip := net.ParseIP(gatewayHost)
-	if err != nil || ip == nil || !ip.IsLoopback() || len(token) < 32 {
+	endpoint, token, err := relayConfiguration()
+	if err != nil {
 		return nil, ErrDenied
 	}
 	if d.Operation != "active_scan" && d.Operation != "exploit" {
@@ -73,7 +71,7 @@ func (d Dialer) DialContext(ctx context.Context, network, address string) (net.C
 	}
 	handshakeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	connection, err := (&net.Dialer{}).DialContext(handshakeCtx, "tcp", endpoint)
+	connection, cancelRead, err := connectRelay(handshakeCtx, endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -83,19 +81,10 @@ func (d Dialer) DialContext(ctx context.Context, network, address string) (net.C
 			_ = connection.Close()
 		}
 	}()
-	deadline, _ := handshakeCtx.Deadline()
-	if err := connection.SetDeadline(deadline); err != nil {
-		return nil, err
-	}
-	cancelRead := context.AfterFunc(handshakeCtx, func() { _ = connection.Close() })
 	defer cancelRead()
-	header := struct {
-		Token     string `json:"token"`
-		Operation string `json:"operation"`
-		Network   string `json:"network"`
-		Host      string `json:"host"`
-		Port      int    `json:"port"`
-	}{token, d.Operation, network, host, port}
+	header := relayRequest{
+		Token: token, Operation: d.Operation, Network: network, Host: host, Port: port,
+	}
 	if err := json.NewEncoder(connection).Encode(header); err != nil {
 		return nil, err
 	}

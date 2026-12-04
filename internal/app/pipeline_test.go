@@ -15,17 +15,7 @@ import (
 	"dddd-next/internal/discovery/portscan"
 	"dddd-next/internal/fingerprint"
 	"dddd-next/internal/reporter"
-	"dddd-next/internal/types"
 )
-
-func TestHostPort(t *testing.T) {
-	if got := hostPort(types.Target{Host: "1.2.3.4"}); got != "1.2.3.4" {
-		t.Errorf("hostPort no-port = %q, want 1.2.3.4", got)
-	}
-	if got := hostPort(types.Target{Host: "1.2.3.4", Port: 8080}); got != "1.2.3.4:8080" {
-		t.Errorf("hostPort with-port = %q, want 1.2.3.4:8080", got)
-	}
-}
 
 func TestDedup(t *testing.T) {
 	got := dedup([]string{"a", "b", "a", "", "c", "b"})

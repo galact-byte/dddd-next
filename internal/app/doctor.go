@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,25 +54,7 @@ func CheckRules(ctx context.Context, cfg config.Config, configDir string) RuleRe
 		report.Problems = append(report.Problems, fmt.Sprintf("%s: no mapped POCs", p.workflowYamlPath()))
 	}
 	root := p.nucleiTemplateDir()
-	index := make(map[string]string)
-	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, e error) error {
-		if e != nil {
-			return e
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if d.IsDir() {
-			return nil
-		}
-		if strings.HasSuffix(d.Name(), ".yaml") {
-			name := strings.ToLower(strings.TrimSuffix(d.Name(), ".yaml"))
-			if _, exists := index[name]; !exists {
-				index[name] = path
-			}
-		}
-		return nil
-	})
+	index, walkErr := indexTemplates(ctx, root, true)
 	if walkErr != nil && !os.IsNotExist(walkErr) {
 		report.Problems = append(report.Problems, fmt.Sprintf("%s: %v", root, walkErr))
 	}
