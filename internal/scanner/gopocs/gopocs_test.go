@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +59,28 @@ func TestParseDict(t *testing.T) {
 	}
 	if creds[2] != (Credential{User: "", Pass: "redispass"}) {
 		t.Errorf("creds[2] = %v, want password-only redispass", creds[2])
+	}
+}
+
+func TestCustomCredentialFormatsPreserveLegacyDictionary(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "smb.txt"), []byte("legacy : password\npassword:with:colons\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	opts := DefaultOptions(dir)
+	opts.CustomCreds = []string{"user:pass", "user : spaced", "user:part:rest", "empty:", "password-only", "  "}
+	got := New(opts).loadDicts([]job{{service: "smb"}})["smb"]
+	want := []Credential{
+		{User: "user", Pass: "pass"},
+		{User: "user", Pass: "spaced"},
+		{User: "user", Pass: "part:rest"},
+		{User: "empty", Pass: ""},
+		{Pass: "password-only"},
+		{User: "legacy", Pass: "password"},
+		{Pass: "password:with:colons"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("credentials = %#v, want %#v", got, want)
 	}
 }
 

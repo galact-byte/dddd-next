@@ -25,7 +25,7 @@ import (
 
 const appName = "dddd-next"
 
-var appVersion = "0.1.58"
+var appVersion = "0.1.59"
 
 func main() {
 	// Executor children must not load user dotenv/config or enter the pipeline.
