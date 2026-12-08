@@ -2,9 +2,9 @@ package gopocs
 
 import (
 	"context"
+	"errors"
 	"net"
 	"strconv"
-	"strings"
 	"time"
 
 	smb2 "github.com/projectdiscovery/go-smb2"
@@ -37,14 +37,22 @@ func (smbCracker) Try(ctx context.Context, host string, port int, cred Credentia
 	return true, nil
 }
 
-// isSMBAuthFailure matches NTLM rejection status codes so a wrong password moves
-// to the next credential; protocol/connection errors fall through and drop the
-// host (e.g. an SMB1-only server we can't negotiate with).
+// Match NTSTATUS rather than Error(), which contains prose, not status names.
+// Account lockout and protocol/transport failures must stop further attempts.
 func isSMBAuthFailure(err error) bool {
-	msg := err.Error()
-	return strings.Contains(msg, "STATUS_LOGON_FAILURE") ||
-		strings.Contains(msg, "STATUS_ACCESS_DENIED") ||
-		strings.Contains(msg, "STATUS_ACCOUNT_DISABLED") ||
-		strings.Contains(msg, "STATUS_ACCOUNT_LOCKED_OUT") ||
-		strings.Contains(msg, "STATUS_PASSWORD_EXPIRED")
+	var response *smb2.ResponseError
+	if !errors.As(err, &response) {
+		return false
+	}
+	switch response.Code {
+	case 0xC000006D, // STATUS_LOGON_FAILURE
+		0xC000006A, // STATUS_WRONG_PASSWORD
+		0xC0000064, // STATUS_NO_SUCH_USER
+		0xC0000022, // STATUS_ACCESS_DENIED
+		0xC0000072, // STATUS_ACCOUNT_DISABLED
+		0xC0000071: // STATUS_PASSWORD_EXPIRED
+		return true
+	default:
+		return false
+	}
 }

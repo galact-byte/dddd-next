@@ -3,8 +3,12 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
+	"net"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -54,6 +58,69 @@ func TestStageProgressConcurrentUpdatesAndUnknownTotal(t *testing.T) {
 	}
 }
 
+func TestProgressDisplayRefreshesOneLineAndPreservesResults(t *testing.T) {
+	var out bytes.Buffer
+	display := progressDisplay{out: &out, interactive: true, width: 80}
+	display.Print("[进度] TCP 1/6", false)
+	display.Print("[进度] TCP 2/6", false)
+	if strings.Contains(out.String(), "\n") {
+		t.Fatalf("intermediate progress appended lines: %q", out.String())
+	}
+	writeConsole(&out, "  [PortScan] 127.0.0.1:5055\n")
+	display.Print("[进度] TCP 6/6", true)
+	text := out.String()
+	if !strings.Contains(text, "\r\x1b[2K  [PortScan] 127.0.0.1:5055\n") || !strings.HasSuffix(text, "[进度] TCP 6/6\n") {
+		t.Fatalf("progress overwrote a result or omitted final newline: %q", text)
+	}
+}
+
+func TestProgressDisplayRedirectedOutputAndNarrowTerminal(t *testing.T) {
+	var log bytes.Buffer
+	display := progressDisplay{out: &log}
+	display.Print("[进度] TCP 1/6", false)
+	display.Print("[进度] TCP 6/6", true)
+	if text := log.String(); strings.ContainsAny(text, "\r\x1b") || strings.Count(text, "\n") != 2 {
+		t.Fatalf("redirected output contains terminal controls: %q", text)
+	}
+	var terminal bytes.Buffer
+	display = progressDisplay{out: &terminal, interactive: true, width: 20}
+	display.Print(strings.Repeat("进度", 20), false)
+	writeConsole(&terminal, "result\n")
+	if strings.Contains(terminal.String(), strings.Repeat("进度", 5)) {
+		t.Fatalf("progress wraps in narrow terminal: %q", terminal.String())
+	}
+	if progressInterval(false) != 30*time.Second || progressInterval(true) != 2*time.Second {
+		t.Fatal("progress output frequency does not match terminal/log policy")
+	}
+}
+
+func TestPortscanFailuresExcludeClosedTimeoutAndCancellation(t *testing.T) {
+	t.Setenv("TANDEMSEC_SCAN_GATE", "")
+	t.Setenv("TANDEMSEC_SCAN_TOKEN", "")
+	refused := error(syscall.ECONNREFUSED)
+	if runtime.GOOS == "windows" {
+		refused = syscall.Errno(10061)
+	}
+	var failures portscanFailures
+	for _, err := range []error{nil, &net.OpError{Op: "dial", Net: "tcp", Err: refused}, context.DeadlineExceeded, context.Canceled} {
+		failures.Observe(err)
+	}
+	if n, _ := failures.Snapshot(); n != 0 {
+		t.Fatalf("normal closed, timeout or cancellation counted as network anomaly: %d", n)
+	}
+	unreachable := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ENETUNREACH}
+	failures.Observe(unreachable)
+	failures.Observe(errors.New("relay connection failed"))
+	if n, first := failures.Snapshot(); n != 2 || first != unreachable {
+		t.Fatalf("connection errors were swallowed: %d, %v", n, first)
+	}
+	t.Setenv("TANDEMSEC_SCAN_GATE", "fixture-relay")
+	failures.Observe(&net.OpError{Op: "dial", Net: "tcp", Err: refused})
+	if n, _ := failures.Snapshot(); n != 3 {
+		t.Fatalf("refused relay connection was mistaken for a closed target port: %d", n)
+	}
+}
+
 func TestProgressRateHandlesZeroElapsed(t *testing.T) {
 	text := progressLine("phase", "items", 0, 0, 0, 0, 0, false, true)
 	if strings.Contains(text, "NaN") || strings.Contains(text, "Inf") || !strings.Contains(text, "0/0") {
@@ -79,7 +146,7 @@ func (w *progressNotifyWriter) Write(b []byte) (int, error) {
 }
 func TestStageProgressReportsWhileWaitingAndStops(t *testing.T) {
 	out := &progressNotifyWriter{notify: make(chan struct{}, 4)}
-	p := newStageProgress(context.Background(), out, "slow", "items", 10)
+	p := startStageProgress(context.Background(), out, "slow", "items", 10, 10*time.Millisecond)
 	select {
 	case <-out.notify:
 	case <-time.After(4 * time.Second):

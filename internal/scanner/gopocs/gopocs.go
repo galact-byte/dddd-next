@@ -234,8 +234,8 @@ func (e *Engine) loadDicts(jobs []job) map[string][]Credential {
 				if line == "" {
 					continue
 				}
-				if user, pass, ok := splitCred(line); ok {
-					custom = append(custom, Credential{User: user, Pass: pass})
+				if user, pass, ok := strings.Cut(line, ":"); ok {
+					custom = append(custom, Credential{User: strings.TrimSpace(user), Pass: strings.TrimSpace(pass)})
 				} else {
 					custom = append(custom, Credential{Pass: line})
 				}

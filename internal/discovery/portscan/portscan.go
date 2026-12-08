@@ -129,6 +129,10 @@ type Options struct {
 	Threads        int
 	// OnComplete runs concurrently once per host/port after its final attempt.
 	OnComplete func(error)
+	// OnAttempt runs concurrently after each dial, including deferred retries.
+	OnAttempt func(error)
+	// OnRetry runs between phases, before any of the n deferred retries start.
+	OnRetry func(n int)
 }
 
 func DefaultOptions() Options {
@@ -136,10 +140,13 @@ func DefaultOptions() Options {
 }
 
 type Scanner struct {
-	ports      []int
-	timeout    time.Duration
-	threads    int
-	onComplete func(error)
+	ports       []int
+	timeout     time.Duration
+	threads     int
+	onComplete  func(error)
+	onAttempt   func(error)
+	onRetry     func(int)
+	dialContext func(context.Context, string, string) (net.Conn, error)
 }
 
 // New normalizes Options (dedupes/sorts ports, applies defaults) and returns a
@@ -157,7 +164,11 @@ func New(opts Options) *Scanner {
 	if threads <= 0 {
 		threads = 500
 	}
-	return &Scanner{ports: ports, timeout: timeout, threads: threads, onComplete: opts.OnComplete}
+	return &Scanner{
+		ports: ports, timeout: timeout, threads: threads, onComplete: opts.OnComplete,
+		onAttempt: opts.OnAttempt, onRetry: opts.OnRetry,
+		dialContext: (netguard.Dialer{Operation: "active_scan"}).DialContext,
+	}
 }
 
 // Scan probes every host×port pair and emits one Result per OPEN port. The
@@ -173,69 +184,92 @@ func (s *Scanner) Scan(ctx context.Context, hosts []string) <-chan Result {
 
 		sem := make(chan struct{}, s.threads)
 		var wg sync.WaitGroup
+		var retryMu sync.Mutex
+		var retries []Result
 
-		for _, h := range hosts {
-			for _, p := range s.ports {
-				select {
-				case <-ctx.Done():
-					wg.Wait()
-					return
-				case sem <- struct{}{}:
-				}
-
-				wg.Add(1)
-				go func(host string, port int) {
-					defer wg.Done()
-					defer func() { <-sem }()
-
-					open, err := dialOpen(ctx, host, port, s.timeout)
-					if s.onComplete != nil {
-						s.onComplete(err)
-					}
-					if open {
-						select {
-						case out <- Result{Host: host, Port: port}:
-						case <-ctx.Done():
-						}
-					}
-				}(h, p)
+		probe := func(endpoint Result, retry bool) bool {
+			if ctx.Err() != nil {
+				return false
 			}
+			select {
+			case <-ctx.Done():
+				return false
+			case sem <- struct{}{}:
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() { <-sem }()
+
+				open, err := s.dialOpen(ctx, endpoint.Host, endpoint.Port)
+				if s.onAttempt != nil {
+					s.onAttempt(err)
+				}
+				var netErr net.Error
+				if !retry && ctx.Err() == nil && errors.As(err, &netErr) && netErr.Timeout() {
+					retryMu.Lock()
+					retries = append(retries, endpoint)
+					retryMu.Unlock()
+					return
+				}
+				if s.onComplete != nil {
+					s.onComplete(err)
+				}
+				if open {
+					select {
+					case out <- endpoint:
+					case <-ctx.Done():
+					}
+				}
+			}()
+			return true
 		}
 
+	firstPass:
+		for _, h := range hosts {
+			for _, p := range s.ports {
+				if !probe(Result{Host: h, Port: p}, false) {
+					break firstPass
+				}
+			}
+		}
+		// Never spend a second timeout period ahead of an unvisited endpoint.
+		wg.Wait()
+		if len(retries) > 0 && ctx.Err() == nil && s.onRetry != nil {
+			s.onRetry(len(retries))
+		}
+		for i, endpoint := range retries {
+			if !probe(endpoint, true) {
+				wg.Wait()
+				if s.onComplete != nil {
+					for range retries[i:] {
+						s.onComplete(ctx.Err())
+					}
+				}
+				return
+			}
+		}
 		wg.Wait()
 	}()
 
 	return out
 }
 
-// dialOpen reports whether host:port accepts a TCP connection. A single connect
-// can be dropped under heavy concurrency or by a slow-to-accept service (e.g. a
-// booting Java app like Nacos), which would wrongly read as a closed port — so a
-// timed-out attempt is retried once. A refused connection (RST) is definitively
-// closed and returns immediately, keeping full-range scans fast.
-func dialOpen(ctx context.Context, host string, port int, timeout time.Duration) (bool, error) {
-	addr := net.JoinHostPort(host, strconv.Itoa(port))
-	var lastErr error
-	for attempt := 0; attempt < 2; attempt++ {
-		attemptCtx, cancel := context.WithTimeout(ctx, timeout)
-		conn, err := (netguard.Dialer{Operation: "active_scan"}).DialContext(attemptCtx, "tcp", addr)
-		cancel()
-		if err == nil {
-			_ = conn.Close()
-			return true, nil
-		}
-		lastErr = err
-		if ctx.Err() != nil {
-			return false, err
-		}
-		// Only a timeout warrants a retry; anything else (refused, unreachable)
-		// is a definitive answer and retrying just wastes time.
-		var netErr net.Error
-		if !errors.As(err, &netErr) || !netErr.Timeout() {
-			return false, err
-		}
+// dialOpen makes one bounded attempt. Scan owns the single deferred retry, so
+// neither a failed connection nor a cancelled scan can trigger nested retries.
+func (s *Scanner) dialOpen(ctx context.Context, host string, port int) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
-	return false, lastErr
+	attemptCtx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	conn, err := s.dialContext(attemptCtx, "tcp", addr)
+	if err != nil {
+		return false, err
+	}
+	_ = conn.Close()
+	return true, nil
 }
 
 // ExpandHosts turns IP / CIDR / IP-range specs into a deduplicated list of IPv4

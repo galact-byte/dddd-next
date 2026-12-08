@@ -273,7 +273,7 @@ func (p *Pipeline) scanPorts(ctx context.Context, specs []string) ([]portscan.Re
 		} else if netguard.Enabled() {
 			return nil, fmt.Errorf("app: controlled SYN probe failed; TCP-connect fallback is disabled")
 		} else {
-			fmt.Println("\x1b[31m[!]\x1b[0m SYN scan unavailable (needs npcap/admin); falling back to TCP connect")
+			consolePrintln("\x1b[31m[!]\x1b[0m SYN scan unavailable (needs npcap/admin); falling back to TCP connect")
 			open = p.tcpScan(ctx, hosts)
 		}
 	} else {
@@ -285,7 +285,7 @@ func (p *Pipeline) scanPorts(ctx context.Context, specs []string) ([]portscan.Re
 		p.recordAsset(types.Asset{Host: r.Host, Port: r.Port, Source: "portscan", Status: "open"})
 		_ = p.auditor.LogInfo("port-open", map[string]any{"host": r.Host, "port": r.Port})
 	}
-	fmt.Printf("\x1b[32m[*]\x1b[0m open ports: %d\n", len(open))
+	consolePrintf("\x1b[32m[*]\x1b[0m open ports: %d\n", len(open))
 	return open, nil
 }
 
@@ -309,15 +309,27 @@ func (p *Pipeline) tcpScan(ctx context.Context, hosts []string) []portscan.Resul
 		return nil
 	}
 
-	fmt.Printf("\x1b[32m[*]\x1b[0m TCP port scanning %d host(s) x %d ports...\n", len(hosts), len(opts.Ports))
+	consolePrintf("\x1b[32m[*]\x1b[0m TCP port scanning %d host(s) x %d ports...\n", len(hosts), len(opts.Ports))
 	progress := p.progress(ctx, "TCP 端口扫描", "端点", int64(len(hosts))*int64(len(opts.Ports)))
-	defer progress.Close()
-	opts.OnComplete = progress.Advance
+	defer func() { progress.Close() }()
+	var failures portscanFailures
+	opts.OnAttempt = func(err error) { progress.Advance(err) }
+	opts.OnRetry = func(total int) {
+		progress.Close()
+		progress = p.progress(ctx, "TCP 超时复扫", "端点", int64(total))
+		_ = p.auditor.LogInfo("portscan-timeout-retry", map[string]any{"count": total})
+	}
+	opts.OnComplete = failures.Observe
 	sc := portscan.New(opts)
 	var open []portscan.Result
 	for r := range sc.Scan(ctx, hosts) {
 		portLine(r.Host, r.Port)
 		open = append(open, r)
+	}
+	progress.Close()
+	if count, first := failures.Snapshot(); count > 0 {
+		warnf("TCP: %d endpoint(s) had connection errors other than refusal/timeout; results may be incomplete; first error: %v\n", count, first)
+		_ = p.auditor.LogInfo("portscan-connection-errors", map[string]any{"count": count, "first_error": first.Error()})
 	}
 	return open
 }
@@ -335,7 +347,7 @@ func (p *Pipeline) hostDiscovery(ctx context.Context, hosts []string) []string {
 		for _, h := range hostalive.CheckLive(ctx, hosts, false) {
 			aliveSet[h] = struct{}{}
 		}
-		fmt.Printf("\x1b[32m[*]\x1b[0m ICMP liveness: %d/%d responded\n", len(aliveSet), before)
+		consolePrintf("\x1b[32m[*]\x1b[0m ICMP liveness: %d/%d responded\n", len(aliveSet), before)
 	}
 
 	if p.cfg.TCPPing {
@@ -353,7 +365,7 @@ func (p *Pipeline) hostDiscovery(ctx context.Context, hosts []string) []string {
 		for _, h := range added {
 			aliveSet[h] = struct{}{}
 		}
-		fmt.Printf("\x1b[32m[*]\x1b[0m TCP liveness: +%d host(s)\n", len(added))
+		consolePrintf("\x1b[32m[*]\x1b[0m TCP liveness: +%d host(s)\n", len(added))
 	}
 
 	alive := make([]string, 0, len(aliveSet))
@@ -363,7 +375,7 @@ func (p *Pipeline) hostDiscovery(ctx context.Context, hosts []string) []string {
 			delete(aliveSet, h)
 		}
 	}
-	fmt.Printf("\x1b[32m[*]\x1b[0m host discovery: %d/%d alive\n", len(alive), before)
+	consolePrintf("\x1b[32m[*]\x1b[0m host discovery: %d/%d alive\n", len(alive), before)
 	return alive
 }
 
@@ -378,7 +390,7 @@ func (p *Pipeline) synScan(ctx context.Context, hosts []string) ([]portscan.Resu
 	if spec == "" {
 		return nil, true
 	}
-	fmt.Printf("\x1b[36m[SYN]\x1b[0m scanning %d host(s)...\n", len(hosts))
+	consolePrintf("\x1b[36m[SYN]\x1b[0m scanning %d host(s)...\n", len(hosts))
 	opts := synscan.DefaultOptions()
 	opts.Rate = p.cfg.SYNScanRate
 	progress := p.progress(ctx, "SYN 端口扫描", "批次", 1)
@@ -388,7 +400,7 @@ func (p *Pipeline) synScan(ctx context.Context, hosts []string) ([]portscan.Resu
 		progress.Advance(err)
 	}
 	if err != nil {
-		fmt.Printf("\x1b[31m[!]\x1b[0m synscan: %v\n", err)
+		consolePrintf("\x1b[31m[!]\x1b[0m synscan: %v\n", err)
 		return nil, false
 	}
 	open := make([]portscan.Result, 0, len(results))

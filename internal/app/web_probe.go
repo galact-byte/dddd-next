@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"net/url"
 	"path/filepath"
@@ -267,7 +266,7 @@ func (p *Pipeline) vhostProbe(ctx context.Context, liveURLs []string) ([]string,
 	if len(targets) == 0 {
 		return nil, nil
 	}
-	fmt.Printf("\x1b[32m[*]\x1b[0m vhost probe: %d domain-bound candidate(s)...\n", len(targets))
+	consolePrintf("\x1b[32m[*]\x1b[0m vhost probe: %d domain-bound candidate(s)...\n", len(targets))
 
 	progress := p.progress(ctx, "Host 绑定探测", "结果事件", -1)
 	defer progress.Close()
@@ -282,7 +281,7 @@ func (p *Pipeline) vhostProbe(ctx context.Context, liveURLs []string) ([]string,
 	})
 	ch, err := probe.Run(ctx)
 	if err != nil {
-		fmt.Printf("\x1b[31m[!]\x1b[0m vhost httpx: %v\n", err)
+		consolePrintf("\x1b[31m[!]\x1b[0m vhost httpx: %v\n", err)
 		return nil, nil
 	}
 
@@ -293,6 +292,6 @@ func (p *Pipeline) vhostProbe(ctx context.Context, liveURLs []string) ([]string,
 		_ = p.auditor.LogInfo("vhost", map[string]any{"url": resp.URL, "status": resp.StatusCode, "title": resp.Title})
 		p.recordHTTPFingerprints(resp, hits)
 	}
-	fmt.Printf("\x1b[32m[*]\x1b[0m vhost probe: %d live domain-bound root(s)\n", len(urls))
+	consolePrintf("\x1b[32m[*]\x1b[0m vhost probe: %d live domain-bound root(s)\n", len(urls))
 	return urls, hits
 }

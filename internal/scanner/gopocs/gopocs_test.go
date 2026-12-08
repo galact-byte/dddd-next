@@ -15,6 +15,7 @@ import (
 
 	"dddd-next/internal/types"
 
+	smb2 "github.com/projectdiscovery/go-smb2"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -266,11 +267,28 @@ func TestRoutableJobsUsesDetectedService(t *testing.T) {
 }
 
 func TestSMBAuthFailureDetection(t *testing.T) {
-	if !isSMBAuthFailure(errors.New("smb2: STATUS_LOGON_FAILURE")) {
-		t.Error("STATUS_LOGON_FAILURE should be an auth failure")
-	}
-	if isSMBAuthFailure(errors.New("dial tcp: connection refused")) {
-		t.Error("connection error must not be treated as auth failure")
+	for _, tt := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"logon failure", &smb2.ResponseError{Code: 0xC000006D}, true},
+		{"wrong password", &smb2.ResponseError{Code: 0xC000006A}, true},
+		{"unknown user", &smb2.ResponseError{Code: 0xC0000064}, true},
+		{"access denied", &smb2.ResponseError{Code: 0xC0000022}, true},
+		{"disabled account", &smb2.ResponseError{Code: 0xC0000072}, true},
+		{"expired password", &smb2.ResponseError{Code: 0xC0000071}, true},
+		{"wrapped rejection", fmt.Errorf("SMB login: %w", &smb2.ResponseError{Code: 0xC000006D}), true},
+		{"locked account stops attempts", &smb2.ResponseError{Code: 0xC0000234}, false},
+		{"protocol unsupported", &smb2.ResponseError{Code: 0xC00000BB}, false},
+		{"transport failure", errors.New("dial tcp: connection refused"), false},
+		{"no error", nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isSMBAuthFailure(tt.err); got != tt.want {
+				t.Fatalf("isSMBAuthFailure(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
 	}
 }
 

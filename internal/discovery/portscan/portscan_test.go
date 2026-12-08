@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"reflect"
+	"sync/atomic"
 	"testing"
 )
 
@@ -168,6 +169,55 @@ func TestScanReportsOnlyOpenPorts(t *testing.T) {
 
 	if len(got) != 1 || got[0].Port != openPort {
 		t.Fatalf("want only open port %d, got %v", openPort, got)
+	}
+}
+
+func TestScanCoversRemainingPortsBeforeTimeoutRetry(t *testing.T) {
+	early, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer early.Close()
+	late, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer late.Close()
+	if early.Addr().(*net.TCPAddr).Port > late.Addr().(*net.TCPAddr).Port {
+		early, late = late, early
+	}
+	earlyPort, latePort := early.Addr().(*net.TCPAddr).Port, late.Addr().(*net.TCPAddr).Port
+	var completed, failed atomic.Int32
+	scanner := New(Options{Ports: []int{earlyPort, latePort}, Threads: 1, OnComplete: func(err error) {
+		completed.Add(1)
+		if err != nil {
+			failed.Add(1)
+		}
+	}})
+	var earlyAttempts int
+	scanner.dialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address == early.Addr().String() {
+			earlyAttempts++
+			if earlyAttempts == 1 {
+				return nil, context.DeadlineExceeded
+			}
+			// The later port is reachable only until the timeout retry begins.
+			late.Close()
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	}
+	found := make(map[int]bool)
+	for result := range scanner.Scan(context.Background(), []string{"127.0.0.1"}) {
+		if found[result.Port] {
+			t.Errorf("duplicate open port: %d", result.Port)
+		}
+		found[result.Port] = true
+	}
+	if !found[earlyPort] || !found[latePort] {
+		t.Fatalf("missed a reachable port because retry preceded first coverage: found=%v want=%d,%d", found, earlyPort, latePort)
+	}
+	if completed.Load() != 2 || failed.Load() != 0 || earlyAttempts != 2 {
+		t.Fatalf("completed=%d failed=%d attempts=%d, want 2/0/2", completed.Load(), failed.Load(), earlyAttempts)
 	}
 }
 
