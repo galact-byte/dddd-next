@@ -413,7 +413,7 @@ func toFinding(ev *output.ResultEvent) types.Finding {
 	if ev.Info.Reference != nil {
 		refs = sliceCopy(ev.Info.Reference.ToSlice())
 	}
-	return types.Finding{
+	finding := types.Finding{
 		ID:           ev.TemplateID,
 		Name:         ev.Info.Name,
 		Severity:     mapSeverity(ev.Info.SeverityHolder.Severity.String()),
@@ -427,6 +427,8 @@ func toFinding(ev *output.ResultEvent) types.Finding {
 		Tags:         sliceCopy(ev.Info.Tags.ToSlice()),
 		DiscoveredAt: ev.Timestamp,
 	}
+	assessSpringEnv(&finding)
+	return finding
 }
 
 // extractedDetail joins a nuclei template's extractor hits into a compact

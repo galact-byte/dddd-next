@@ -2,10 +2,16 @@ package nuclei
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"dddd-next/internal/reporter"
 	"dddd-next/internal/types"
 
 	nucleilib "github.com/projectdiscovery/nuclei/v3/lib"
@@ -169,6 +175,148 @@ func TestToFinding(t *testing.T) {
 	}
 	if !f.DiscoveredAt.Equal(now) {
 		t.Errorf("DiscoveredAt = %v, want %v", f.DiscoveredAt, now)
+	}
+}
+
+func TestToFindingSpringEnvSeverityUsesResponse(t *testing.T) {
+	for _, id := range []string{"springboot-env", "springboot-env-all-check", "hikivision-env"} {
+		for _, tc := range []struct {
+			name, body, evidence string
+			original             severity.Severity
+			want                 types.Severity
+		}{
+			{"basic", `{"activeProfiles":[],"propertySources":[{"properties":{"server.port":{"value":8080},"spring.datasource.password":{"value":"******"}}}]}`, "", severity.High, types.SeverityLow},
+			{"masked-infrastructure", `{"activeProfiles":["prod"],"propertySources":[{"properties":{"spring.cloud.nacos.server-addr":{"value":"http://config.internal:8848"},"spring.datasource.password":{"value":"******"}}}]}`, "spring.cloud.nacos.server-addr", severity.Low, types.SeverityMedium},
+			{"plaintext-password", `{"propertySources":[{"properties":{"spring.datasource.password":{"value":"fixture-password-not-valid"}}}]}`, "spring.datasource.password", severity.Low, types.SeverityHigh},
+			{"numeric-password", `{"propertySources":[{"properties":{"spring.datasource.password":{"value":123456}}}]}`, "spring.datasource.password", severity.Low, types.SeverityHigh},
+			{"url-userinfo", `{"propertySources":[{"properties":{"spring.datasource.url":{"value":"postgres://reader:fixture-password-not-valid@db.internal/app"}}}]}`, "spring.datasource.url", severity.Low, types.SeverityHigh},
+			{"plaintext-key", `{"propertySources":[{"properties":{"storage.s3.accessKeySecret":{"value":"fixture-key-not-valid"}}}]}`, "storage.s3.accessKeySecret", severity.Low, types.SeverityHigh},
+			{"legacy-env", `{"profiles":[],"applicationConfig: [classpath:/application.yml]":{"spring.redis.host":"redis.internal","spring.redis.password":"******"}}`, "spring.redis.host", severity.Low, types.SeverityMedium},
+			{"legacy-secret", `{"systemEnvironment":{"DB_PASSWORD":"fixture-password-not-valid"}}`, "DB_PASSWORD", severity.Low, types.SeverityHigh},
+			{"credential-url", `{"propertySources":[{"properties":{"spring.datasource.url":{"value":"jdbc:mysql://db.internal/app?user=reader&password=fixture-password-not-valid"}}}]}`, "spring.datasource.url", severity.Low, types.SeverityHigh},
+			{"masked-url-password", `{"propertySources":[{"properties":{"spring.datasource.url":{"value":"jdbc:mysql://db.internal/app?password=******"}}}]}`, "spring.datasource.url", severity.Low, types.SeverityMedium},
+			{"empty-secret", `{"propertySources":[{"properties":{"password":{"value":""},"token":{"value":null},"secret":{"value":"[REDACTED]"},"apiKey":{"value":"${API_KEY}"}}}]}`, "", severity.High, types.SeverityLow},
+			{"working-directory-not-password", `{"systemEnvironment":{"PWD":"/srv/app","OLDPWD":"/srv","DB_PWD":"******"}}`, "PWD", severity.Low, types.SeverityMedium},
+			{"setting-not-secret", `{"propertySources":[{"properties":{"security.password.enabled":{"value":true},"SYSTEM_GLOBAL_VARIABLES_KEYS":{"value":"[]"}}}]}`, "", severity.Low, types.SeverityLow},
+			{"origin-not-value", `{"propertySources":[{"name":"password=fixture-password-not-valid","properties":{"password":{"value":"******","origin":"password=fixture-password-not-valid"}}}]}`, "", severity.High, types.SeverityLow},
+			{"malformed-property", `{"propertySources":[{"properties":{"password":{"origin":"config"}}}]}`, "沿用模板等级", severity.High, types.SeverityHigh},
+			{"truncated", `{"propertySources":[`, "沿用模板等级", severity.High, types.SeverityHigh},
+			{"unrecognized-json", `{}`, "沿用模板等级", severity.Low, types.SeverityLow},
+			{"absent-response", ``, "沿用模板等级", severity.High, types.SeverityHigh},
+		} {
+			t.Run(id+"/"+tc.name, func(t *testing.T) {
+				ev := &output.ResultEvent{
+					TemplateID: id,
+					Info:       model.Info{SeverityHolder: severity.Holder{Severity: tc.original}},
+					Response:   "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + tc.body,
+				}
+				f := toFinding(ev)
+				if f.Severity != tc.want {
+					t.Errorf("severity = %s, want %s", f.Severity, tc.want)
+				}
+				if tc.evidence != "" && !strings.Contains(f.Detail, tc.evidence) {
+					t.Errorf("detail = %q, want evidence field %q", f.Detail, tc.evidence)
+				}
+				if strings.Contains(f.Detail, "fixture-") {
+					t.Error("assessment exposed a secret value in the summary")
+				}
+				if f.Response != ev.Response || ev.Info.SeverityHolder.Severity != tc.original {
+					t.Error("assessment mutated the original evidence")
+				}
+			})
+		}
+	}
+	for _, id := range []string{"springboot-health", "springboot-info", "springboot-env-custom", "unrelated-env"} {
+		ev := &output.ResultEvent{
+			TemplateID: id,
+			Info:       model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}},
+			Response:   `{"systemEnvironment":{"DB_PASSWORD":"fixture-password-not-valid"}}`,
+		}
+		if got := toFinding(ev).Severity; got != types.SeverityLow {
+			t.Errorf("%s severity = %s, want low", id, got)
+		}
+	}
+}
+
+func TestSpringEnvScanReportsAssessedSeverity(t *testing.T) {
+	bodies := map[string]string{
+		"/basic/env":  `{"activeProfiles":[],"propertySources":[{"properties":{"server.port":{"value":8080},"password":{"value":"******"}}}]}`,
+		"/infra/env":  `{"activeProfiles":["prod"],"propertySources":[{"properties":{"server.port":{"value":8080},"spring.redis.host":{"value":"redis.internal"},"password":{"value":"******"}}}]}`,
+		"/secret/env": `{"activeProfiles":["prod"],"propertySources":[{"properties":{"server.port":{"value":8080},"password":{"value":"fixture-password-not-valid"}}}]}`,
+	}
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, ok := bodies[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.(http.Flusher).Flush()
+		fmt.Fprint(w, body)
+	}))
+	defer target.Close()
+	root, err := filepath.Abs("../../../configs/pocs/legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := DefaultOptions()
+	opts.TemplatesDir = root
+	opts.Templates = []string{filepath.Join(root, "springboot-env.yaml")}
+	opts.NoInteractsh = true
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	scanner, err := New(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer scanner.Close()
+	findings, errs, err := scanner.Scan(ctx, []string{target.URL + "/basic", target.URL + "/infra", target.URL + "/secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	text, err := reporter.NewTextFile(filepath.Join(dir, "result.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reports := reporter.NewMulti(text, reporter.NewHTML(filepath.Join(dir, "report.html")))
+	t.Cleanup(func() { _ = reports.Close() })
+	want := map[string]types.Severity{
+		target.URL + "/basic/env":  types.SeverityLow,
+		target.URL + "/infra/env":  types.SeverityMedium,
+		target.URL + "/secret/env": types.SeverityHigh,
+	}
+	for f := range findings {
+		if expected, ok := want[f.Target]; !ok || f.Severity != expected {
+			t.Errorf("target %s severity = %s, want %s", f.Target, f.Severity, expected)
+		}
+		delete(want, f.Target)
+		if err := reports.WriteFinding(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for err := range errs {
+		t.Error(err)
+	}
+	if len(want) != 0 {
+		t.Errorf("missing findings: %v", want)
+	}
+	if err := reports.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for file, markers := range map[string][]string{
+		"result.txt":  {"[LOW]", "[MEDIUM]", "[HIGH]", "spring.redis.host", "未验证凭据有效性"},
+		"report.html": {`data-severity="low"`, `data-severity="medium"`, `data-severity="high"`, "spring.redis.host", "未验证凭据有效性"},
+	} {
+		data, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, marker := range markers {
+			if !strings.Contains(string(data), marker) {
+				t.Errorf("%s missing %q", file, marker)
+			}
+		}
 	}
 }
 
