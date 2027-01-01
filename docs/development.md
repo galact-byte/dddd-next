@@ -33,7 +33,11 @@ Dependabot 每周集中检查根模块及五份本地模块的 Go 依赖，维�
 
 根模块要求版本变化时，源码同步工作流负责同步完整上游源码、保留补丁并完成测试，再提交回同一依赖 PR；补丁冲突或兼容性检查失败会中止。合并前需确认源码同步、依赖检查和实际程序冒烟均已通过，不能只依据依赖清单的版本变化。根模块的 `go test ./...` 不包含嵌套模块自身的测试，因此另设上述聚焦回归入口。
 
-依赖升级还需满足当前工具链和 `CGO_ENABLED=0` 构建要求：naabu 保留 v2.6.1，grdp 的替换目标保留 v1.0.3。fingerprintx 保留 v1.1.15；v1.1.16 起包含 MongoDB 探测，v1.1.19 在本地回归中会先执行该探测，耗尽非标准端口 HTTP 识别的 10 秒取消期限。go-rod 所用的 fetchup、got，goimpacket 所用的 go-msrpc、adauth，以及 tlsx 所用的 zcrypto 与相关 ProjectDiscovery 基础库存在接口约束，应分别作为兼容组合升级并验证，不要只提高单个模块版本。当前 goimpacket 使用 go-msrpc v1.2.12 的 Kerberos 接口，不能直接搭配 v1.6.4；adauth v0.5.4 会引入后者，暂保留 `go.mod` 中的伪版本。
+依赖升级须满足当前工具链和 `CGO_ENABLED=0` 构建要求。当前使用 naabu v2.8.0、fingerprintx v1.1.19，grdp 的替换目标为 v1.0.3。fingerprintx 的本地补丁让通用 HTTP 探测先于 MongoDB，避免非标准端口的 HTTP 服务耗尽 10 秒取消期限；按默认端口优先匹配的顺序不变。
+
+Nuclei 和新版 httpx 使用不同的 Rod 实现，根模块将 `github.com/ysmood/got` 的实际源码固定为 v0.41.0，兼容现有 `lib/lcs` 调用。升级或移除该约束时须一起复测两套 SDK。
+
+uncover 仍使用 Censys 的字符串凭据接口，goimpacket 仍使用 go-msrpc 的旧 Kerberos 接口，因此分别保留 Censys SDK v0.25.30、go-msrpc v1.2.12 及其兼容的 adauth 伪版本。升级前须确认上游调用已适配，不通过改动认证行为迁就依赖版本。tlsx、zcrypto 与其他 ProjectDiscovery 基础库也应作为兼容组合升级并验证。zgrab2 保留 v0.1.8，因 v1.0.0 移除了 Nuclei 仍依赖的 `ssh.MakeSSHConfig`。
 
 ## 项目结构
 

@@ -59,7 +59,7 @@ httpx 把已启动后台协程的 `ratelimit.Limiter` 按值复制会产生数�
 
 fingerprintx 的普通 TCP/UDP、TLS 与 SSH 登录接受受控拨号，SSH 登录单独使用 `exploit` 权限，不能借用普通服务识别权限。通用 HTTP 探测优先于 MongoDB，避免非标准端口的 HTTP 服务耗尽识别期限；按默认端口优先匹配的顺序不变。
 
-根模块将 `github.com/ysmood/got` 的实际源码固定为 v0.41.0，以兼容 Nuclei 现有 Rod 对 `lib/lcs` 的运行时依赖与新版 httpx 的 Rod 分叉；升级或移除该版本约束时须一起复测两套 SDK。当前 uncover 仍使用 Censys 的字符串凭据接口，goimpacket 仍使用 go-msrpc 的旧认证接口，因此根模块分别保留 Censys SDK v0.25.30 和 go-msrpc v1.2.12；升级前须确认上游调用已适配。
+根模块将 `github.com/ysmood/got` 的实际源码固定为 v0.41.0，以兼容 Nuclei 现有 Rod 对 `lib/lcs` 的运行时依赖与新版 httpx 的 Rod 分叉；升级或移除该版本约束时须一起复测两套 SDK。当前 uncover 仍使用 Censys 的字符串凭据接口，goimpacket 仍使用 go-msrpc 的旧认证接口，因此根模块分别保留 Censys SDK v0.25.30 和 go-msrpc v1.2.12；升级前须确认上游调用已适配。zgrab2 保留 v0.1.8：v1.0.0 移除了 Nuclei SSH 库仍调用的 `ssh.MakeSSHConfig`，不能仅提高版本号。
 
 Nuclei 按执行实例绑定拨号，接入 HTTP、原始 HTTP、网络协议、SSL、WebSocket、SSH、rsync 与 Kerberos 报文入口；原始 HTTP 的单次请求选项不得覆盖限制。
 

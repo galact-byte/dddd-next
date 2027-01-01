@@ -108,7 +108,7 @@ jobs:
           DDDD_SMOKE_BINARY: ${{ runner.temp }}/dddd
         run: |
           go build -p=2 -mod=readonly -trimpath -o "$DDDD_SMOKE_BINARY" ./cmd/dddd
-          go test -p=2 -mod=readonly -trimpath ./cmd/dddd -run '^Test(ReleaseBinarySmoke|PriorityBinarySmoke)$' -count=1 -v
+          go test -p=2 -mod=readonly -trimpath ./cmd/dddd -run '^Test(ReleaseBinarySmoke|PriorityBinarySmoke|DiscoveryBinarySmoke)$' -count=1 -v
 
       - name: Export source changes only
         if: steps.diff.outputs.changed == 'true'
