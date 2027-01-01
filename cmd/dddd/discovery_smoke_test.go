@@ -113,7 +113,7 @@ func TestDiscoveryBinarySmoke(t *testing.T) {
 				t.Fatal(err)
 			}
 			labels := make(map[string]bool)
-			for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			for line := range strings.Lines(string(data)) {
 				var record struct {
 					Kind        string            `json:"kind"`
 					Fingerprint types.Fingerprint `json:"fingerprint"`
