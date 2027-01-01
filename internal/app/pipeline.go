@@ -177,6 +177,13 @@ func (p *Pipeline) Run(ctx context.Context) (runErr error) {
 				fpHits[u] = append(fpHits[u], names...)
 			}
 		}
+		if len(liveURLs) > 0 && p.cfg.DiscoverPaths {
+			discoveredURLs, discoveredHits := p.pathDiscover(ctx, liveURLs, fpHits)
+			liveURLs = dedup(append(liveURLs, discoveredURLs...))
+			for u, names := range discoveredHits {
+				fpHits[u] = append(fpHits[u], names...)
+			}
+		}
 	}
 
 	// Re-imported fingerprints (fscan/dddd resume): feed POC selection directly,
@@ -868,7 +875,7 @@ func (p *Pipeline) runNuclei(ctx context.Context, urls []string, fpHits map[stri
 		infof("nuclei fuzzy POC scan: %d target(s) x %d POC(s)...\n", len(targets), len(pocs))
 		return p.runNucleiBatch(ctx, opts, targets)
 	} else {
-		targetPOCs := p.resolvePOCTargets(fpHits)
+		targetPOCs := p.resolvePOCTargets(fpHits, urls...)
 		if len(targetPOCs) == 0 {
 			infoln("nuclei precise: no fingerprint-matched POCs, skipping vuln scan")
 			return nil

@@ -7,15 +7,14 @@ import (
 	"regexp"
 	"strings"
 
-	stringsutil "github.com/projectdiscovery/utils/strings"
 	"golang.org/x/net/html"
 	"slices"
 )
 
 var (
-	cutset                  = "\n\t\v\f\r"
 	reTitle                 = regexp.MustCompile(`(?im)<\s*title.*>(.*?)<\s*/\s*title>`)
-	reContentType           = regexp.MustCompile(`(?im)\s*charset="(.*?)"|charset=(.*?)"\s*`)
+	reContentType           = regexp.MustCompile(`(?is)<meta\b[^>]*?charset\s*=\s*["']?([^"'\s;>/]+)`)
+	reGenerator             = regexp.MustCompile(`(?i)<meta\b[^>]*?name\s*=\s*["']generator["'][^>]*?content\s*=\s*["']([^"']+)["']|<meta\b[^>]*?content\s*=\s*["']([^"']+)["'][^>]*?name\s*=\s*["']generator["']`)
 	supportedTitleMimeTypes = []string{
 		"text/html",
 		"application/xhtml+xml",
@@ -43,16 +42,63 @@ func ExtractTitle(r *Response) (title string) {
 
 	title = html.UnescapeString(trimTitleTags(title))
 
-	// remove unwanted chars
-	title = strings.TrimSpace(strings.Trim(title, cutset))
-	title = stringsutil.ReplaceAll(title, "", "\n", "\t", "\v", "\f", "\r")
+	// Collapse runs of ASCII whitespace into one space, as browsers do for
+	// document.title. Deleting line breaks and tabs instead glued the words
+	// around them together ("Foo\nBar" became "FooBar"). The ends are trimmed of
+	// any Unicode space, such as a no-break space, as before; one inside the
+	// title is kept.
+	title = collapseTitleSpace(title)
 
 	return title
 }
 
-func CanHaveTitleTag(mimeType string) bool {  
-    return slices.Contains(supportedTitleMimeTypes, mimeType)  
-}  
+// collapseTitleSpace replaces each run of ASCII whitespace with one space in a
+// single pass, without allocating a slice entry per word, so a huge title
+// costs one buffer. The ends are trimmed of any Unicode space.
+func collapseTitleSpace(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	pendingSpace := false
+	for _, r := range s {
+		if isTitleSpace(r) {
+			pendingSpace = true
+			continue
+		}
+		if pendingSpace && b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		pendingSpace = false
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func isTitleSpace(r rune) bool {
+	return r == ' ' || r == '\n' || r == '\t' || r == '\v' || r == '\f' || r == '\r'
+}
+
+// ExtractGenerator extracts the content of <meta name="generator"> from a response.
+func ExtractGenerator(r *Response) string {
+	matches := reGenerator.FindSubmatch(r.Data)
+	var raw []byte
+	if len(matches) >= 3 {
+		if len(matches[1]) > 0 {
+			raw = matches[1]
+		} else if len(matches[2]) > 0 {
+			raw = matches[2]
+		}
+	}
+	if len(raw) == 0 {
+		return ""
+	}
+	// Postgres rejects NUL in TEXT, and one bad value rolls back the whole batch.
+	value := strings.ReplaceAll(string(raw), "\x00", "")
+	return strings.TrimSpace(html.UnescapeString(value))
+}
+
+func CanHaveTitleTag(mimeType string) bool {
+	return slices.Contains(supportedTitleMimeTypes, strings.ToLower(strings.TrimSpace(mimeType)))
+}
 
 func getTitleWithDom(r *Response) (*html.Node, error) {
 	var title *html.Node
@@ -85,10 +131,10 @@ func renderNode(n *html.Node) string {
 }
 
 func trimTitleTags(title string) string {
-    titleBegin := strings.Index(title, ">")
-    titleEnd := strings.Index(title, "</")
-    if titleEnd < 0 || titleBegin < 0 || titleEnd <= titleBegin {
-        return title
-    }
-    return title[titleBegin+1 : titleEnd]
+	titleBegin := strings.Index(title, ">")
+	titleEnd := strings.Index(title, "</")
+	if titleEnd < 0 || titleBegin < 0 || titleEnd <= titleBegin {
+		return title
+	}
+	return title[titleBegin+1 : titleEnd]
 }

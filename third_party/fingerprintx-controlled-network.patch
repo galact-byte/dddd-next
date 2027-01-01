@@ -89,15 +89,6 @@
  }
  
  type Plugin interface {
-@@ -406,7 +411,7 @@
- func (e ServiceRedis) Type() string { return ProtoRedis }
- 
- type ServiceFTP struct {
--	Banner         string `json:"banner"`
-+	Banner string `json:"banner"`
- }
- 
- func (e ServiceFTP) Type() string { return ProtoFTP }
 --- a/third_party/fingerprintx/pkg/scan/simple_scan.go
 +++ b/third_party/fingerprintx/pkg/scan/simple_scan.go
 @@ -75,10 +75,9 @@
@@ -176,3 +167,15 @@
  }
  
  func DialTCP(ip string, port uint16) (net.Conn, error) {
+--- a/third_party/fingerprintx/pkg/plugins/services/http/http.go
++++ b/third_party/fingerprintx/pkg/plugins/services/http/http.go
+@@ -196,7 +196,8 @@
+ }
+ 
+ func (p *HTTPPlugin) Priority() int {
+-	return 0
++	// Probe HTTP before MongoDB can exhaust the deadline on unknown ports.
++	return -2
+ }
+ 
+ func (p *HTTPSPlugin) Priority() int {

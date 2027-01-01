@@ -1,26 +1,25 @@
 --- a/third_party/retryabledns/client.go
 +++ b/third_party/retryabledns/client.go
-@@ -10,6 +10,7 @@
- 	"fmt"
+@@ -11,6 +11,7 @@
+ 	"maps"
  	"math/rand"
  	"net"
 +	"net/http"
  	"net/url"
+ 	"slices"
  	"strings"
- 	"sync"
-@@ -52,13 +53,15 @@
- 	// udpClient, tcpClient and dotClient reach resolvers only through
- 	// exchange and dial, so every connection goes through the proxy when
- 	// Proxy is set.
--	udpClient   *dns.Client
--	udpConnPool mapsutil.SyncLockMap[string, *ConnPool]
--	tcpClient   *dns.Client
--	dohClient   *doh.Client
--	dotClient   *dns.Client
--	proxyDialer proxy.ContextDialer
--	knownHosts  map[string][]string
-+	udpClient        *dns.Client
-+	udpConnPool      mapsutil.SyncLockMap[string, *ConnPool]
+@@ -62,13 +63,15 @@
+ 	udpConnPool mapsutil.SyncLockMap[string, *ConnPool]
+ 	// udpPoolClient dials the sockets of the pools: as udpClient, but on an
+ 	// ephemeral local port, since several sockets of a pool are open at once.
+-	udpPoolClient *dns.Client
+-	tcpClient     *dns.Client
+-	dohClient     *doh.Client
+-	dotClient     *dns.Client
+-	proxyDialer   proxy.ContextDialer
+-	knownHosts    map[string][]string
+-	stats         *statsRegistry
++	udpPoolClient    *dns.Client
 +	tcpClient        *dns.Client
 +	dohClient        *doh.Client
 +	controlledCancel context.CancelFunc
@@ -28,11 +27,12 @@
 +	dotClient        *dns.Client
 +	proxyDialer      proxy.ContextDialer
 +	knownHosts       map[string][]string
- }
- 
- // New creates a new dns client
-@@ -122,7 +125,12 @@
- 		knownHosts: knownHosts,
++	stats            *statsRegistry
+ 	// states holds, for each resolver, how fast it answers and whether it
+ 	// is failing; set with AdaptiveTimeout or SkipFailingResolvers.
+ 	states []resolverState
+@@ -148,7 +151,12 @@
+ 		client.states = make([]resolverState, len(parsedBaseResolvers))
  	}
  
 -	if options.Proxy != "" {
@@ -45,16 +45,16 @@
  		proxyURL, err := url.Parse(options.Proxy)
  		if err != nil {
  			return nil, fmt.Errorf("invalid proxy URL: %v", err)
-@@ -143,7 +151,7 @@
- 
- 	// With a proxy, every query goes over TCP through it, so UDP pools would
- 	// only dial resolvers directly.
--	if options.ConnectionPoolThreads > 1 && client.proxyDialer == nil {
+@@ -170,7 +178,7 @@
+ 	// Pool exactly the resolvers that exchange sends through udpClient: UDP
+ 	// resolvers, and only without a proxy, since with one clientFor sends them
+ 	// over TCP.
+-	if options.ConnectionPoolThreads > 1 {
 +	if options.ConnectionPoolThreads > 1 && client.proxyDialer == nil && options.DialContext == nil {
  		client.udpConnPool = mapsutil.SyncLockMap[string, *ConnPool]{
  			Map: make(mapsutil.Map[string, *ConnPool]),
  		}
-@@ -172,6 +180,9 @@
+@@ -216,6 +224,9 @@
  // BaseResolvers, and Timeout, so its lookups never go through the proxy. Call
  // Resolve to apply them.
  func (c *Client) ResolveWithSyscall(host string) (*DNSData, error) {
@@ -64,17 +64,17 @@
  	ips, err := net.LookupIP(host)
  	if err != nil {
  		return nil, err
-@@ -292,6 +303,9 @@
- // dial opens a connection for client to the resolver at addr, through the
- // proxy when one is set.
- func (c *Client) dial(client *dns.Client, addr string) (*dns.Conn, error) {
-+	if c.options.DialContext != nil {
-+		return c.dialControlled(client, addr)
+@@ -548,6 +559,9 @@
+ 		var cancel context.CancelFunc
+ 		ctx, cancel = context.WithTimeout(ctx, c.options.Timeout)
+ 		defer cancel()
 +	}
- 	if c.proxyDialer != nil {
- 		return c.dialProxy(client, addr)
++	if c.options.DialContext != nil {
++		return c.dialControlled(ctx, client, addr)
  	}
-@@ -752,6 +766,12 @@
+ 	if c.proxyDialer != nil {
+ 		return c.dialProxy(ctx, client, addr)
+@@ -1097,6 +1111,12 @@
  }
  
  func (c *Client) Close() {
@@ -89,7 +89,7 @@
  		return nil
 --- /dev/null
 +++ b/third_party/retryabledns/controlled.go
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,121 @@
 +package retryabledns
 +
 +import (
@@ -109,17 +109,15 @@
 +	return context.Background()
 +}
 +
-+func (c *Client) dialControlled(client *dns.Client, addr string) (*dns.Conn, error) {
++func (c *Client) dialControlled(ctx context.Context, client *dns.Client, addr string) (*dns.Conn, error) {
 +	parent := c.executionContext()
 +	if err := parent.Err(); err != nil {
 +		return nil, err
 +	}
-+	ctx := parent
-+	if c.options.Timeout > 0 {
-+		var cancel context.CancelFunc
-+		ctx, cancel = context.WithTimeout(parent, c.options.Timeout)
-+		defer cancel()
-+	}
++	ctx, cancel := context.WithCancel(ctx)
++	stopDial := context.AfterFunc(parent, cancel)
++	defer stopDial()
++	defer cancel()
 +	network := "tcp"
 +	if client == c.udpClient {
 +		network = "udp"
@@ -230,7 +228,7 @@
 +	// DialContext overrides every transport before any hostname lookup.
 +	DialContext func(context.Context, string, string) (net.Conn, error)
 +	// Context bounds queries and closes established controlled connections.
-+	Context               context.Context
- 	BaseResolvers         []string
- 	MaxRetries            int
- 	Timeout               time.Duration
++	Context       context.Context
+ 	BaseResolvers []string
+ 	MaxRetries    int
+ 	Timeout       time.Duration

@@ -36,7 +36,23 @@ func indexTemplates(ctx context.Context, root string, strict bool) (map[string]s
 	return index, err
 }
 
-func (p *Pipeline) resolvePOCTargets(fpHits map[string][]string) map[string][]string {
+func (p *Pipeline) resolvePOCTargets(fpHits map[string][]string, liveURLs ...string) map[string][]string {
+	if !p.cfg.DisableGeneralPoc && len(liveURLs) > 0 {
+		// General checks depend on liveness, not on product identification.
+		// Keep synthetic targets out of the caller's product fingerprint map.
+		targets := make(map[string][]string, len(fpHits)+len(liveURLs))
+		for target, names := range fpHits {
+			targets[target] = names
+		}
+		for _, target := range liveURLs {
+			if u, err := url.Parse(target); err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https") {
+				if _, exists := targets[target]; !exists {
+					targets[target] = nil
+				}
+			}
+		}
+		fpHits = targets
+	}
 	if len(fpHits) == 0 {
 		return nil
 	}

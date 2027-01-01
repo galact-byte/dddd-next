@@ -19,7 +19,7 @@ import (
 )
 
 func TestSecondaryProbesPreserveExplicitHTTPThroughProxy(t *testing.T) {
-	for _, mode := range []string{"product-path", "vhost"} {
+	for _, mode := range []string{"product-path", "vhost", "path-discovery"} {
 		t.Run(mode, func(t *testing.T) {
 			var connects atomic.Int32
 			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -29,6 +29,10 @@ func TestSecondaryProbesPreserveExplicitHTTPThroughProxy(t *testing.T) {
 					return
 				}
 				w.Header().Set("Content-Type", "text/html")
+				if strings.HasPrefix(r.URL.Path, "/dddd-missing-") {
+					http.NotFound(w, r)
+					return
+				}
 				_, _ = io.WriteString(w, "<html><title>scheme-fixture</title></html>")
 			}))
 			defer proxy.Close()
@@ -47,9 +51,11 @@ func TestSecondaryProbesPreserveExplicitHTTPThroughProxy(t *testing.T) {
 			}
 			pipeline := &Pipeline{
 				cfg: config.Config{
-					NoFallbackScheme: true,
-					ProxyURL:         proxy.URL,
-					DirSearchYaml:    dir,
+					NoFallbackScheme:   true,
+					DiscoverPaths:      true,
+					DiscoverPathsLimit: 1,
+					ProxyURL:           proxy.URL,
+					DirSearchYaml:      dir,
 				},
 				configDir: root,
 				finger:    engine,
@@ -63,6 +69,8 @@ func TestSecondaryProbesPreserveExplicitHTTPThroughProxy(t *testing.T) {
 			var urls []string
 			if mode == "product-path" {
 				urls, _ = pipeline.dirProbe(ctx, targets, nil)
+			} else if mode == "path-discovery" {
+				urls, _ = pipeline.pathDiscover(ctx, targets, nil)
 			} else {
 				urls, _ = pipeline.vhostProbe(ctx, targets)
 			}

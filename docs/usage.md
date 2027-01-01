@@ -35,18 +35,40 @@
 ./dddd -t example.com -sd
 ```
 
-默认按产品指纹精准匹配 POC，同时运行通用 POC 集合；`-no-general` 关闭精准模式中的通用集合。默认还会运行 GoPoC 和 Shiro 检测。`-no-brute` / `-ngp` 关闭 GoPoC，不关闭 Nuclei 或 Shiro；`-no-poc` 关闭全部漏洞检测。
+默认按产品指纹精准匹配 POC，同时对存活的 Web 目标运行通用 POC 集合，不要求先识别出产品指纹；`-no-general` 关闭精准模式中的通用集合。默认还会运行 GoPoC 和 Shiro 检测。`-no-brute` / `-ngp` 关闭 GoPoC，不关闭 Nuclei 或 Shiro；`-no-poc` 关闭全部漏洞检测。
 
 | 能力 | 范围 |
 | --- | --- |
 | 主动指纹 | DSL 支持与、或、非及括号；产品路径探测可发现 `/nacos/`、`/druid/` 等子路径产品，`-no-dir` 关闭路径探测 |
 | 被动指纹 | httpx / Wappalyzer 技术栈及版本识别，参与 POC 选择 |
+| 登录页面 | 从已取得的 HTML 响应识别登录表单，记录为资产信息，不尝试密码 |
+| 页面路径发现 | `-discover-paths` 按有限内置列表发现页面，独立于产品指纹，默认关闭 |
 | 子域名与服务 | subfinder 被动枚举、带泛解析检测的字典爆破、DNS 解析、TCP 端口扫描及 fingerprintx 服务识别 |
 | 弱口令 | SSH、FTP、MySQL、PostgreSQL、Redis、MSSQL、Oracle、MongoDB、SMB、RDP、Telnet |
 | 协议检测 | MS17-010、memcached / ADB / JDWP / Telnet 未授权、NetBIOS 与 RPC Endpoint Mapper 信息探测 |
 | 过滤与凭证 | Nuclei 严重度 / 标签过滤、Interactsh 带外检测、自定义凭证 `-up` / `-upf` |
 
 CDN 默认标记但继续探测，`-skip-cdn` 排除，`-ac` 覆盖排除设置。Hunter 低感知模式 `-lpm` 基于测绘返回的 banner 识别指纹，只跳过主动资产探测；后续漏洞检测仍可能发请求，仅收集资产时配合 `-no-poc`。
+
+### 登录页面与可选路径发现
+
+HTTP 探测识别出登录表单时，会在文本、JSON、HTML 报告及资产 CSV 的指纹信息中记录「登录页面」。识别复用现有响应，不增加登录请求，不提交表单；纯 JavaScript 渲染、没有返回 HTML 表单的登录界面不在此识别范围内。
+
+需要额外寻找常见页面时，显式启用路径发现：
+
+```bash
+# 仅收集资产，同时发现常见页面；不执行漏洞检测
+./dddd -t http://example.com -no-poc -discover-paths
+
+# 限制每个源的候选路径数量；-no-dir 只关闭原有产品路径探测
+./dddd -t http://example.com -no-poc -no-dir -discover-paths -discover-paths-limit 3
+```
+
+每个源（协议、主机与端口的组合）先请求两个随机不存在的路径作为错误页基线，再安排候选路径。内置 12 条路径，不递归、不使用外部大字典；`-discover-paths-limit` 默认为 12，可设为 1–100，实际候选数不超过内置列表长度。每源最多安排 12 个候选及两个基线请求，不含普通 HTTP、产品路径探测或后续 POC 的请求。相同源只安排一轮；已知页面不重复探测，基线不完整时跳过该源。
+
+该阶段不跟随重定向、不尝试替换协议、不采集 favicon，沿用代理与 HTTP 超时设置。只保留内容与错误页基线不同的非空 HTTP 2xx 文本页面，并保守过滤动态错误页；统一返回 200、403 或跳转到登录页不会直接作为发现。基线比较不能保证识别所有软 404，结果仍需人工复核。
+
+「路径发现」和「登录页面」都是资产信息，不计入漏洞，也不直接选中产品专属 POC。返回成功不等于存在敏感信息泄露；泄露结论仍由实际命中的检测规则给出。`-no-general`、`-no-web-poc`、`-no-poc` 只控制对应的漏洞检测，不关闭已启用的资产发现。
 
 ### 端口文件
 

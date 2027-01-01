@@ -57,7 +57,11 @@ Dependabot 每周检查根模块和五份本地模块的依赖。[源码同步�
 
 httpx 把已启动后台协程的 `ratelimit.Limiter` 按值复制会产生数据竞争；补丁改为指针，不改变速率、超时和公开 API。
 
-fingerprintx 的普通 TCP/UDP、TLS 与 SSH 登录接受受控拨号，SSH 登录单独使用 `exploit` 权限，不能借用普通服务识别权限。Nuclei 按执行实例绑定拨号，接入 HTTP、原始 HTTP、网络协议、SSL、WebSocket、SSH、rsync 与 Kerberos 报文入口；原始 HTTP 的单次请求选项不得覆盖限制。
+fingerprintx 的普通 TCP/UDP、TLS 与 SSH 登录接受受控拨号，SSH 登录单独使用 `exploit` 权限，不能借用普通服务识别权限。通用 HTTP 探测优先于 MongoDB，避免非标准端口的 HTTP 服务耗尽识别期限；按默认端口优先匹配的顺序不变。
+
+根模块将 `github.com/ysmood/got` 的实际源码固定为 v0.41.0，以兼容 Nuclei 现有 Rod 对 `lib/lcs` 的运行时依赖与新版 httpx 的 Rod 分叉；升级或移除该版本约束时须一起复测两套 SDK。当前 uncover 仍使用 Censys 的字符串凭据接口，goimpacket 仍使用 go-msrpc 的旧认证接口，因此根模块分别保留 Censys SDK v0.25.30 和 go-msrpc v1.2.12；升级前须确认上游调用已适配。
+
+Nuclei 按执行实例绑定拨号，接入 HTTP、原始 HTTP、网络协议、SSL、WebSocket、SSH、rsync 与 Kerberos 报文入口；原始 HTTP 的单次请求选项不得覆盖限制。
 
 底层 DNS、KDC SRV 发现和模板 DSL 解析复用执行实例的受控上下文。关闭引擎取消在途查询，已编译对象不得恢复联网。回归包含拒绝、允许、取消、关闭与跨实例隔离，测试通过不代表 Nuclei 所有入口均已受控。
 

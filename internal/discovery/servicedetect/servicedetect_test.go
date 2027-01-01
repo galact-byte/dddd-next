@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestResolveAddrIPLiteral(t *testing.T) {
@@ -36,8 +37,10 @@ func TestDetectLocalHTTP(t *testing.T) {
 	port, _ := strconv.Atoi(portStr)
 
 	d := New(DefaultOptions())
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	var results []Result
-	for r := range d.Detect(context.Background(), []Endpoint{{Host: host, Port: port}}) {
+	for r := range d.Detect(ctx, []Endpoint{{Host: host, Port: port}}) {
 		results = append(results, r)
 	}
 
@@ -46,5 +49,8 @@ func TestDetectLocalHTTP(t *testing.T) {
 	}
 	if results[0].Service != "http" {
 		t.Errorf("Service = %q, want http", results[0].Service)
+	}
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("local HTTP detection exhausted its ten-second context: %v", err)
 	}
 }

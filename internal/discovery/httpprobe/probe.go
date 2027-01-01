@@ -53,6 +53,7 @@ type Options struct {
 	TimeoutSeconds   int    // default 10
 	FollowRedirects  bool   // default false
 	TechDetect       bool   // default false
+	DisableFavicon   bool   // suppress extra icon requests for bounded discovery
 	Proxy            string // HTTP/SOCKS5 URL; empty disables
 	NoFallbackScheme bool   // preserve an explicit input URL scheme
 	Methods          string // default "GET"
@@ -128,7 +129,7 @@ func (p *Probe) Run(ctx context.Context) (<-chan Response, error) {
 		// httpx fills Result.ResponseBody / RawHeaders only when this is set
 		// (runner.go ~2174); without it, body= and header= fingerprints never hit.
 		ResponseInStdout: true,
-		Favicon:          true,
+		Favicon:          !p.opts.DisableFavicon,
 		OnResult: func(r runner.Result) {
 			if p.opts.OnComplete != nil {
 				resultErr := r.Err

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"dddd-next/internal/audit"
@@ -166,11 +167,13 @@ func TestProbeAndFingerprintFollowsRelativeLoginRedirect(t *testing.T) {
 		`<link rel="stylesheet" type="text/css" href="dvwa/css/login.css" />` +
 		`</head><body><img src="dvwa/images/login_logo.png" /></body></html>`
 
+	var loginRequests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/":
 			http.Redirect(w, r, "login.php", http.StatusFound)
 		case "/login.php":
+			loginRequests.Add(1)
 			w.Header().Set("Content-Type", "text/html")
 			_, _ = w.Write([]byte(dvwaLogin))
 		default:
@@ -197,6 +200,9 @@ func TestProbeAndFingerprintFollowsRelativeLoginRedirect(t *testing.T) {
 	}
 	if !contains(hits[loginURL], "DVWA") {
 		t.Fatalf("fingerprint hits for %s = %v, want DVWA", loginURL, hits[loginURL])
+	}
+	if got := loginRequests.Load(); got != 1 {
+		t.Fatalf("login page requested %d times, want existing redirected response reused", got)
 	}
 }
 

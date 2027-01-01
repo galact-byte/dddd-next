@@ -64,4 +64,4 @@ jobs:
       - name: Smoke test executable
         env:
           DDDD_SMOKE_BINARY: ${{ runner.temp }}/dddd
-        run: go test -mod=readonly -trimpath ./cmd/dddd -run '^Test(ReleaseBinarySmoke|PriorityBinarySmoke)$' -count=1 -v
+        run: go test -mod=readonly -trimpath ./cmd/dddd -run '^Test(ReleaseBinarySmoke|PriorityBinarySmoke|DiscoveryBinarySmoke)$' -count=1 -v

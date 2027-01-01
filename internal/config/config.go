@@ -27,18 +27,20 @@ type Config struct {
 	ProxyURL           string
 	NoFallbackScheme   bool
 
-	PingFirst         bool
-	TCPPing           bool
-	SkipHostDiscovery bool
-	NoICMPPing        bool
-	SkipCDN           bool
-	AllowCDN          bool
-	SkipDir           bool
-	NoHostBind        bool
-	Ports             string
-	ExcludePorts      string
-	PortsThreshold    int
-	FirewallRunLen    int
+	PingFirst          bool
+	TCPPing            bool
+	SkipHostDiscovery  bool
+	NoICMPPing         bool
+	SkipCDN            bool
+	AllowCDN           bool
+	SkipDir            bool
+	DiscoverPaths      bool
+	DiscoverPathsLimit int
+	NoHostBind         bool
+	Ports              string
+	ExcludePorts       string
+	PortsThreshold     int
+	FirewallRunLen     int
 
 	OnlyIPPort           bool
 	AllowLocalAreaDomain bool
@@ -107,6 +109,7 @@ func Defaults() Config {
 		Output:                "result.txt",
 		OutputType:            "text",
 		HTMLOutput:            "report.html",
+		DiscoverPathsLimit:    12,
 		PortsThreshold:        300,
 		FirewallRunLen:        100,
 		ProxyTest:             false,
@@ -208,6 +211,9 @@ func ParseArgs(args []string) (Config, error) {
 	fs.IntVar(&cfg.PortsThreshold, "ports-max-count", cfg.PortsThreshold, "open-port count warning threshold (long alias)")
 	fs.IntVar(&cfg.FirewallRunLen, "fwr", cfg.FirewallRunLen, "warn about consecutive open-port runs of this length; retain all ports (0 disables warning)")
 	fs.IntVar(&cfg.FirewallRunLen, "firewall-run-len", cfg.FirewallRunLen, "consecutive open-port warning threshold (long alias)")
+
+	fs.BoolVar(&cfg.DiscoverPaths, "discover-paths", cfg.DiscoverPaths, "discover common web paths independently of product fingerprints (opt-in)")
+	fs.IntVar(&cfg.DiscoverPathsLimit, "discover-paths-limit", cfg.DiscoverPathsLimit, "candidate paths per origin, plus 2 missing-page baselines (1-100; built-in list has 12 paths)")
 
 	fs.BoolVar(&cfg.FullScan, "full", cfg.FullScan, "run all nuclei templates")
 	fs.BoolVar(&cfg.DisableGeneralPoc, "no-general", cfg.DisableGeneralPoc, "skip General-Poc set in precise mode")
@@ -385,6 +391,9 @@ func ParseArgs(args []string) (Config, error) {
 func (c Config) Validate() error {
 	if c.Subcommand != "" {
 		return nil
+	}
+	if c.DiscoverPaths && (c.DiscoverPathsLimit < 1 || c.DiscoverPathsLimit > 100) {
+		return errors.New("config: discover-paths-limit must be between 1 and 100")
 	}
 	if (c.Headless || c.Code) && (c.NoPoc || c.NoWebPoc) {
 		return errors.New("config: headless/code require enabled web POC checks")

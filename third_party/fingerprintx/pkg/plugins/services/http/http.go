@@ -196,7 +196,8 @@ func (p *HTTPSPlugin) Type() plugins.Protocol {
 }
 
 func (p *HTTPPlugin) Priority() int {
-	return 0
+	// Probe HTTP before MongoDB can exhaust the deadline on unknown ports.
+	return -2
 }
 
 func (p *HTTPSPlugin) Priority() int {

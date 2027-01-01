@@ -30,8 +30,20 @@ func (p *Pipeline) recordHTTPFingerprints(resp httpprobe.Response, hits map[stri
 			passive++
 		}
 	}
-	p.recordWebAsset(resp, hits[resp.URL])
+	labels := append([]string(nil), hits[resp.URL]...)
+	if evidence := httpprobe.LoginEvidence(resp); evidence != "" {
+		p.recordWebInformation(resp, "登录页面", evidence)
+		labels = append(labels, "登录页面")
+	}
+	p.recordWebAsset(resp, labels)
 	return active, passive
+}
+
+func (p *Pipeline) recordWebInformation(resp httpprobe.Response, name, evidence string) {
+	fp := types.Fingerprint{Name: name, Target: resp.URL, Source: "discovery", Confidence: 90, Evidence: evidence}
+	if err := p.reporter.WriteFingerprint(resp.URL, fp); err != nil {
+		warnf("report: %v\n", err)
+	}
 }
 
 // probeAndFingerprint returns the live URLs plus a map of URL → matched product
@@ -83,6 +95,13 @@ func (p *Pipeline) probeAndFingerprint(ctx context.Context, inputs []string) ([]
 	}
 	for resp := range ch {
 		handleResponse(resp, true)
+		if resp.FinalURL != "" {
+			if next := sameOriginRedirectTarget(resp); next != "" {
+				// Reuse the followed response instead of requesting its URL again.
+				resp.URL = next
+				handleResponse(resp, false)
+			}
+		}
 	}
 	if len(redirectTargets) > 0 {
 		seenLive := make(map[string]struct{}, len(live))
@@ -116,10 +135,13 @@ func (p *Pipeline) probeAndFingerprint(ctx context.Context, inputs []string) ([]
 }
 
 func sameOriginRedirectTarget(resp httpprobe.Response) string {
-	if resp.StatusCode < 300 || resp.StatusCode > 399 {
-		return ""
+	loc := resp.FinalURL
+	if loc == "" {
+		if resp.StatusCode < 300 || resp.StatusCode > 399 {
+			return ""
+		}
+		loc = responseHeaderValue(resp.RawHeaders, "Location")
 	}
-	loc := responseHeaderValue(resp.RawHeaders, "Location")
 	if loc == "" {
 		return ""
 	}

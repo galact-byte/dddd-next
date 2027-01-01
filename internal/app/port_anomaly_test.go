@@ -52,6 +52,9 @@ func TestScanPortsPreservesRealHTTPServiceDespiteAnomalyThresholds(t *testing.T)
 	if services[fmt.Sprintf("127.0.0.1:%d", port)] != "http" {
 		t.Fatalf("retained port did not reach HTTP service detection: %v", services)
 	}
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("HTTP service detection exhausted its existing ten-second context: %v", err)
+	}
 }
 
 func TestPortAnomalyWarningsPreserveContinuousPortsAndAudit(t *testing.T) {

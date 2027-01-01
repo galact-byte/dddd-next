@@ -17,17 +17,15 @@ func (c *Client) executionContext() context.Context {
 	return context.Background()
 }
 
-func (c *Client) dialControlled(client *dns.Client, addr string) (*dns.Conn, error) {
+func (c *Client) dialControlled(ctx context.Context, client *dns.Client, addr string) (*dns.Conn, error) {
 	parent := c.executionContext()
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
-	ctx := parent
-	if c.options.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(parent, c.options.Timeout)
-		defer cancel()
-	}
+	ctx, cancel := context.WithCancel(ctx)
+	stopDial := context.AfterFunc(parent, cancel)
+	defer stopDial()
+	defer cancel()
 	network := "tcp"
 	if client == c.udpClient {
 		network = "udp"
